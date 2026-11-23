@@ -30,7 +30,7 @@ class IterativeHierarchicalAuctionEngine(HierarchicalAuctionEngine):
 
     # Level 1 is MADEA; the existing higher-level numbering starts at 2.
     for level in range(2, self.max_depth + 1):
-      if not self._has_residual_demand(structures):
+      if self._budget_exhausted() or not self._has_residual_demand(structures):
         break
       structures = self._structure_graph.aggregate_to_next_level(
         structures, num_functions=self._num_functions,
@@ -39,7 +39,7 @@ class IterativeHierarchicalAuctionEngine(HierarchicalAuctionEngine):
         break
       self._aggregate_residual_demand(structures, current_omega)
 
-      while self._has_residual_demand(structures):
+      while not self._budget_exhausted() and self._has_residual_demand(structures):
         result = self._run_level_iteration(
           structures, level, token_manager,
           current_y, current_omega, node_prices, latency, fairness,

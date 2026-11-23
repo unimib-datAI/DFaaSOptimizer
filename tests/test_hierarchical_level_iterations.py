@@ -232,3 +232,40 @@ def test_runner_enters_iterative_engine_only_after_complete_madea_phase(tmp_path
   ]
   np.testing.assert_array_equal(demands[-1].ravel(), [0., 0., 1., 0., 0., 0., 0., 0., 0.])
   assert pd.read_csv(f"{folder}/obj.csv")["HierarchicalMADeALevelCycles"].tolist() == [1.]
+
+
+def test_modelled_budget_returns_completed_inner_round(monkeypatch):
+  from utils import step_time
+  engine = _engine(depth=3)
+  engine._modelled_time_limit = 1.0
+  clock = [0.0]
+  monkeypatch.setattr(step_time, "current_modelled", lambda: clock[0])
+  run_round = engine._run_level_iteration
+
+  def finish_round(*args):
+    result = run_round(*args)
+    clock[0] = 1.0
+    return result
+
+  monkeypatch.setattr(engine, "_run_level_iteration", finish_round)
+  result = engine.run_higher_levels(**_inputs())
+  assert len(result.accepted_allocations) == 1
+  assert result.y.sum() == 1
+  assert result.omega.sum() == 2
+
+
+def test_seller_capacity_checked_once_per_distinct_node(monkeypatch):
+  from collections import Counter
+  from hierarchical_auction.structure import Structure
+  engine = _engine()
+  groups = {i: Structure(2, i, {1, 2, 3}, {0, 1, 2} - {i}, 1) for i in range(3)}
+  manager = CapacityTokenManager(np.ones((9, 1)), np.ones(1))
+  checked = Counter()
+
+  def available(node, function):
+    checked[node] += 1
+    return int(node != 2)
+
+  monkeypatch.setattr(manager, "available_tokens", available)
+  assert engine._collect_seller_nodes(groups[0], groups, manager, 0) == [1, 3]
+  assert checked == {1: 1, 2: 1, 3: 1}

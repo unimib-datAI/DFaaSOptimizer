@@ -49,8 +49,10 @@ class HierarchicalAuctionEngine:
     service_quantum: FloatArray,
     max_depth: int = 3,
     auction_options: AuctionOptions | None = None,
+    modelled_time_limit: float | None = None,
   ) -> None:
     self._neighborhood = neighborhood
+    self._neighbors = [set(np.flatnonzero(row > 0).tolist()) for row in neighborhood]
     self._num_nodes = neighborhood.shape[0]
     self._num_functions = num_functions
     self._service_quantum = np.broadcast_to(
@@ -58,6 +60,7 @@ class HierarchicalAuctionEngine:
       (num_functions,),
     )
     self.max_depth = max_depth
+    self._modelled_time_limit = modelled_time_limit
     self._options = dict(auction_options or {})
 
     self._structure_graph = StructureGraph(
@@ -67,6 +70,9 @@ class HierarchicalAuctionEngine:
   # ------------------------------------------------------------------
   # Public entry point
   # ------------------------------------------------------------------
+
+  def _budget_exhausted(self) -> bool:
+    return self._modelled_time_limit is not None and step_time.current_modelled() >= self._modelled_time_limit
 
   def run_higher_levels(
     self,
@@ -113,7 +119,7 @@ class HierarchicalAuctionEngine:
     self._aggregate_residual_demand(level_structures, current_omega)
 
     current_level = 2
-    while current_level <= self.max_depth:
+    while current_level <= self.max_depth and not self._budget_exhausted():
       if not self._has_residual_demand(level_structures):
         break
 
@@ -329,6 +335,7 @@ class HierarchicalAuctionEngine:
         if not seller_nodes:
           continue
 
+        eligible_sellers = set(seller_nodes)
         demand_remaining = buyer_s.residual_demand[f]
         buyer_nodes = sorted(
           n for n in buyer_s.member_nodes
@@ -341,10 +348,8 @@ class HierarchicalAuctionEngine:
 
           want = min(omega[buyer_node, f], demand_remaining)
           candidates: list[tuple[float, int, int]] = []
-          for seller_node in seller_nodes:
+          for seller_node in self._neighbors[buyer_node].intersection(eligible_sellers):
             if seller_node == buyer_node:
-              continue
-            if self._neighborhood[buyer_node, seller_node] <= 0:
               continue
             if receiving[buyer_node, f] or sending[seller_node, f]:
               continue
@@ -416,10 +421,10 @@ class HierarchicalAuctionEngine:
       adj_s = all_structures.get(adj_root)
       if adj_s is None:
         continue
-      for node in adj_s.member_nodes:
-        if token_manager.available_tokens(node, function) > 0:
-          seller_nodes.add(node)
-    return sorted(seller_nodes)
+      seller_nodes.update(adj_s.member_nodes)
+      if len(seller_nodes) == self._num_nodes:
+        break
+    return sorted(n for n in seller_nodes if token_manager.available_tokens(n, function) > 0)
 
 
 # Immutable references identify the built-in pure preparation callbacks.

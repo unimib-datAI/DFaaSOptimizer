@@ -89,3 +89,21 @@ def test_detailed_variant_rejects_fixed_replica_reference(name, module, tmp_path
   # No detailed fixed-r model exists: do not silently revert to LSP_fixedr.
   with pytest.raises(ValueError, match='opt_solution_folder'):
     runner(name)({'opt_solution_folder': str(tmp_path)}, 0)
+
+
+def test_detailed_one_shot_supplies_configured_welfare_window(tmp_path, monkeypatch):
+  source = next(p for p in sorted(DATA.iterdir()) if (p/'metadata.json').exists())
+  config = config_for(source, tmp_path, steps=1)
+  config.update(patience=2, plateau_tolerance=0.003)
+  windows = []
+  original = hierarchical_runner.check_stopping_criteria
+
+  def inspect(**kwargs):
+    assert kwargs['odev_queue'].maxlen == 2
+    assert kwargs['plateau_tolerance'] == 0.003
+    windows.append(tuple(kwargs['odev_queue']))
+    return original(**kwargs)
+
+  monkeypatch.setattr(hierarchical_runner, 'check_stopping_criteria', inspect)
+  runner('hierarchical-one-shot-detailed')(config, 0, disable_plotting=True)
+  assert windows[0] == (float('inf'),)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import os
+from collections import deque
 from collections.abc import Mapping
 from copy import deepcopy
 from functools import partial
@@ -35,6 +36,7 @@ from run_faasmacro import (
   solve_subproblem,
 )
 from utils.common import load_configuration
+from utils.faasmacro import relative_objective_gap
 from utils import communication, run_frame, run_log, step_time
 
 log = run_log.logger(__name__)
@@ -171,6 +173,7 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
   best_centralized_solution: dict | None = None
   best_centralized_cost = -np.inf
   best_centralized_it = -1
+  improvements = deque(maxlen=ctx.config.get("patience", 1)) if detailed_init else None
   stagnant_rounds = 0
   engine = engine_class(
     neighborhood=ctx.neighborhood,
@@ -178,6 +181,7 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
     service_quantum=np.ones(Nf),
     max_depth=ctx.config.get("max_hierarchy_depth", 3),
     auction_options=auction_options,
+    modelled_time_limit=hierarchy_time_limit if detailed_init else None,
   )
 
   while not stop_searching:
@@ -258,29 +262,6 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
       omega = sp_omega - rmp_omega
       omega[np.abs(omega) < tolerance] = 0.0
 
-    stopping_bids = bids_for_stopping(
-      bids, len(result.accepted_allocations),
-    )
-    total_runtime = step_time.current_modelled()
-    stop_searching, why_stop_searching = check_stopping_criteria(
-      it=it, max_iterations=ctx.max_iterations, blackboard=blackboard,
-      omega=omega, rmp_omega=rmp_omega, bids=stopping_bids,
-      a=additional_replicas,
-      memory_bids=memory_bids, tolerance=tolerance,
-      total_runtime=total_runtime, time_limit=hierarchy_time_limit,
-    )
-
-    if pg_reserve > 0:
-      # ponytail: two epsilon-stable rounds are a heuristic, not a convergence certificate.
-      price_tolerance = auction_options["epsilon"] + tolerance
-      stable = (np.array_equal(y, previous_y) and np.array_equal(sp_r, previous_r)
-                and np.allclose(p, previous_p, rtol=0, atol=price_tolerance)
-                and np.allclose(auction_options["fairness_weight"] * (fairness - previous_fairness),
-                                0, rtol=0, atol=price_tolerance))
-      stagnant_rounds = stagnant_rounds + 1 if stable else 0
-      if not stop_searching and stagnant_rounds >= 2:
-        stop_searching, why_stop_searching = True, "assignments, replicas and prices stalled"
-
     with step_time.untimed():
       csol = combine_solutions(
         Nn, Nf, sp_data, loadt,
@@ -293,10 +274,37 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
         sp_data, csol["sp"]["x"], csol["sp"]["y"], csol["sp"]["z"],
       )
 
+      previous_best = best_centralized_cost
       if cobj > best_centralized_cost:
         best_centralized_cost = cobj
         best_centralized_solution = csol
         best_centralized_it = it
+      if improvements is not None:
+        improvements.append(relative_objective_gap(previous_best, best_centralized_cost))
+
+    stopping_bids = bids_for_stopping(
+      bids, len(result.accepted_allocations),
+    )
+    total_runtime = step_time.current_modelled()
+    stop_searching, why_stop_searching = check_stopping_criteria(
+      it=it, max_iterations=ctx.max_iterations, blackboard=blackboard,
+      omega=omega, rmp_omega=rmp_omega, bids=stopping_bids,
+      a=additional_replicas,
+      memory_bids=memory_bids, tolerance=tolerance,
+      total_runtime=total_runtime, time_limit=hierarchy_time_limit,
+      odev_queue=improvements, plateau_tolerance=ctx.config.get("plateau_tolerance"),
+    )
+
+    if pg_reserve > 0:
+      # ponytail: two epsilon-stable rounds are a heuristic, not a convergence certificate.
+      price_tolerance = auction_options["epsilon"] + tolerance
+      stable = (np.array_equal(y, previous_y) and np.array_equal(sp_r, previous_r)
+                and np.allclose(p, previous_p, rtol=0, atol=price_tolerance)
+                and np.allclose(auction_options["fairness_weight"] * (fairness - previous_fairness),
+                                0, rtol=0, atol=price_tolerance))
+      stagnant_rounds = stagnant_rounds + 1 if stable else 0
+      if not stop_searching and stagnant_rounds >= 2:
+        stop_searching, why_stop_searching = True, "assignments, replicas and prices stalled"
 
     if not stop_searching:
       it += 1
