@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 import unittest
 
 import methods
@@ -20,7 +21,8 @@ from utils.centralized import encode_solution, validate_centralized_solution
 
 
 @unittest.skipUnless(os.environ.get('DFAAS_TEST_CUDA') == '1', 'real CUDA opt-in required')
-def test_hierarchical_detailed_cpu_gpu_parity_and_coverage(tmp_path):
+@pytest.mark.parametrize('method', ['hierarchical-madea-detailed', 'hierarchical-madea-cycles-detailed'])
+def test_hierarchical_detailed_cpu_gpu_parity_and_coverage(tmp_path, method):
   source = Path(os.environ['DFAAS_GPU_INSTANCE'])
   data, traces, agents, _ = load_materialized_instance(source)
   assert len(agents) >= 30
@@ -31,7 +33,7 @@ def test_hierarchical_detailed_cpu_gpu_parity_and_coverage(tmp_path):
     config.update(max_iterations=3, max_cycles=2, max_hierarchy_depth=3, communication_metrics=True)
     config['solver_options']['general'].update(
       use_dp=True, dp_device=device, compute_device=device, algorithm_time_limit=1e5)
-    folder = Path(methods.HARMONIZED['hierarchical-madea-detailed'](
+    folder = Path(methods.HARMONIZED[method](
       config, 0, log_on_file=True, disable_plotting=True))
     saved = json.loads((folder / 'config.json').read_text())
     assert saved['local_reference'] == 'LSP_detailed'
@@ -57,5 +59,5 @@ if __name__ == "__main__":
   import sys
   output = Path(sys.argv[1])
   output.mkdir(parents=True, exist_ok=False)
-  test_hierarchical_detailed_cpu_gpu_parity_and_coverage(output)
+  test_hierarchical_detailed_cpu_gpu_parity_and_coverage(output, 'hierarchical-madea-detailed')
   print("PASS: CPU/GPU allocations, welfare, feasibility, communication counts and CUDA coverage")

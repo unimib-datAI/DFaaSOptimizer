@@ -114,7 +114,7 @@ def test_metrics_preserve_solutions_and_are_independent_of_workers(name, tmp_pat
   run = {**HARMONIZED, **SEQUENTIAL_METHODS}[name]
   config = config_for(source, tmp_path, steps=2)
   config['max_iterations'] = 3
-  if name == 'hierarchical-madea-detailed':
+  if name in ('hierarchical-madea-detailed', 'hierarchical-madea-cycles-detailed'):
     config['max_cycles'] = 2
   config['solver_options']['general']['algorithm_time_limit'] = 10000
   folders = []

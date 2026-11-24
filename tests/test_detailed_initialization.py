@@ -24,6 +24,7 @@ from utils.centralized import encode_solution, validate_centralized_solution
 CASES = [
   ('hierarchical-one-shot-detailed', hierarchical_runner),
   ('hierarchical-madea-detailed', madea_cycles_runner),
+  ('hierarchical-madea-cycles-detailed', madea_cycles_runner),
   ('Greedy-RR', decentralized_greedy_rr),
   ('MADEA-detailed', run_faasmadea),
   ('MADEA-one-shot-detailed', decentralized_auction),

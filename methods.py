@@ -41,6 +41,7 @@ HARMONIZED = {
   "hierarchical-madea": madea_level_cycles_runner.run,
   "hierarchical-madea-detailed": partial(madea_level_cycles_runner.run, detailed_init=True),
   "hierarchical-madea-cycles": madea_cycles_runner.run,
+  "hierarchical-madea-cycles-detailed": partial(madea_cycles_runner.run, detailed_init=True),
   "hierarchical-madea-legacy": madea_runner.run,
   "hierarchical-one-shot": partial(runner.run, engine_class=IterativeHierarchicalAuctionEngine),
   "hierarchical-one-shot-detailed": partial(runner.run, engine_class=IterativeHierarchicalAuctionEngine, detailed_init=True),

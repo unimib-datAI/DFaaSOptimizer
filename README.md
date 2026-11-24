@@ -193,6 +193,9 @@ Three separate algorithms are available:
   followed by a new complete MADEA cycle, unless a global budget is exhausted.
 - `hierarchical-madea-level-cycles` uses the same complete MADEA phases, with
   repeated auctions inside each hierarchy level before advancing to the next.
+- `hierarchical-madea-cycles-detailed` selects the single-round-per-level cycle
+  engine with the same fixed `LSP_detailed` local allocation as
+  `hierarchical-madea-detailed`. Select it by name in the campaign harness.
 
 After a hierarchy → MADEA pass, the cycle variant also stops if neither total
 assigned load nor best centralized welfare improves beyond `tolerance`. This

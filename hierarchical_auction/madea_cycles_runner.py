@@ -42,10 +42,13 @@ def run(
     parallelism: int = -1,
     log_on_file: bool = False,
     disable_plotting: bool = False,
+    *, detailed_init: bool = False,
   ) -> str:
   return _run(
     config, parallelism, log_on_file, disable_plotting,
-    engine_class=HierarchicalAuctionEngine, result_name="HierarchicalMADeACycles",
+    engine_class=HierarchicalAuctionEngine,
+    result_name="hierarchical-madea-cycles-detailed" if detailed_init else "HierarchicalMADeACycles",
+    detailed_init=detailed_init,
   )
 
 

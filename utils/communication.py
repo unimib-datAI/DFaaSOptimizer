@@ -18,7 +18,7 @@ MODEL = 'dfaas-logical-batched-v1'
 SUPPORTED = {'MADEA-detailed', 'MADEA-one-shot-detailed', 'MADEA-selective',
              'MADEA-one-shot-selective', 'FaaS-MAPG-R-detailed',
              'FaaS-MAPG-R-detailed-fixed-x', 'Greedy-RR', 'hierarchical-madea-detailed',
-             'hierarchical-one-shot-detailed'}
+             'hierarchical-one-shot-detailed', 'hierarchical-madea-cycles-detailed'}
 COLUMNS = ('step', 'round', 'kind', 'messages', 'items', 'request_units')
 _session = ContextVar('communication_session', default=None)
 
