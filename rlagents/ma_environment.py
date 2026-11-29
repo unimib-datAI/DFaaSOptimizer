@@ -6,7 +6,7 @@ from utils.common import (
   load_base_instance, load_configuration, load_requests_traces
 )
 from utils.faasmacro import compute_centralized_objective
-from rlagents.sa_environment import _convert_arrival_rate_dist
+from rlagents.sa_environment import _convert_arrival_rate_dist, _cpu_utilization
 from rlagents.sa_environment import FaaSRLEnvironment
 
 from ray.rllib.utils.spaces.simplex import Simplex
@@ -16,6 +16,12 @@ from copy import deepcopy
 from typing import Tuple
 import numpy as np
 import os
+
+
+class _RoutingSimplex(Simplex):
+  def __eq__(self, other):
+    # RLlib compares concentration vectors before shapes during policy inference.
+    return isinstance(other, Simplex) and self.shape == other.shape and super().__eq__(other)
 
 
 def _get_n_f(agent: str) -> Tuple[int,int]:
@@ -151,7 +157,7 @@ class FaaSMARLEnvironment(BaseMultiAgentEnvironment):
     """
     self._action_space = Dict({
       agent: Dict({
-        "xyz": Simplex(
+        "xyz": _RoutingSimplex(
           shape = (1 + len(self.agent_neighbors[_get_n_f(agent)[0]]) + 1,)
         ),
         "r": Discrete(self.max_n_replicas[agent])
@@ -543,7 +549,7 @@ class FaaSMARLEnvironment2(FaaSMARLEnvironment):
     self._action_space = Dict({
       agent: Dict({
         **{
-          f"xyz_{f}": Simplex(
+          f"xyz_{f}": _RoutingSimplex(
             shape = (1 + len(self.agent_neighbors[agent]) + 1,)
           ) for f in self.functions
         },
@@ -766,9 +772,9 @@ class FaaSMARLEnvironment2(FaaSMARLEnvironment):
       n = int(agent)
       for f in self.functions:
         incoming_rate_total = x[n-1,f-1] + y[:, n-1, f-1].sum()
-        utilization[n-1,f-1] = (
-          self.instance_data["demand"][(n,f)] * incoming_rate_total
-        ) / r[n-1,f-1]
+        utilization[n-1,f-1] = _cpu_utilization(
+          self.instance_data, n, f, incoming_rate_total, r[n-1,f-1]
+        )
       self.info[agent]["cpu_utilization"] = utilization[n-1,:].tolist()
 
 

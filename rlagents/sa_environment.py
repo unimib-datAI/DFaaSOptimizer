@@ -49,6 +49,13 @@ def _convert_arrival_rate_dist(arrival_rate, action_dist):
   return tuple(raw_rates)
 
 
+def _cpu_utilization(data, n, f, incoming_rate, replicas):
+  if replicas > 0:
+    return data["demand"][(n,f)] * incoming_rate / replicas
+  # Keep observations finite while marking traffic without a replica as infeasible.
+  return data["max_utilization"][f] + 1.0 if incoming_rate > 0 else 0.0
+
+
 class FaaSRLEnvironment(BaseEnvironment):
   
   def load_configuration(self, env_config: EnvContext) -> int:
@@ -376,9 +383,9 @@ class FaaSRLEnvironment(BaseEnvironment):
     for n in self.nodes:
       for f in self.functions:
         incoming_rate_total = x[n-1,f-1] + y[:, n-1, f-1].sum()
-        utilization[n-1,f-1] = (
-          self.instance_data["demand"][(n,f)] * incoming_rate_total
-        ) / r[n-1,f-1]
+        utilization[n-1,f-1] = _cpu_utilization(
+          self.instance_data, n, f, incoming_rate_total, r[n-1,f-1]
+        )
     self.info["cpu_utilization"] = utilization
   
   check_feasibility = staticmethod(check_feasibility)

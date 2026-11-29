@@ -70,10 +70,10 @@ uv run --locked pytest -q
 The pre-push hooks run Ruff and mypy using the versions in `uv.lock`. Install
 them with `uv run pre-commit install --hook-type pre-push`.
 
-The environment also includes the RL training dependencies: Ray/RLlib 2.40,
-PyTorch, and a pinned RL4CC commit. The former RL4CC branch reference is no
-longer available; `uv.lock` records the replacement revision. TensorFlow is
-optional and is not needed for the provided Torch training configuration.
+RL training uses Ray/RLlib 2.60.1, PyTorch, and RL4CC commit `dbd914a`.
+PPO and MAPPO support training, evaluation, and checkpoint restore on the
+ten-node DFaaS instance. Use MAPPO's default `concat` mode for nodes with
+different routing dimensions. TensorFlow is optional. [RL4CC pull request #33](https://github.com/FFede0/RL4CC/pull/33)
 
 Tests that require Gurobi check an actual solve before running and skip with
 an explicit reason if the package or license is unavailable. Numerical
