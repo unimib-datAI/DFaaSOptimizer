@@ -1,7 +1,8 @@
 """How each node decides, apart from the algorithm that makes the nodes deal with each other.
 
-An algorithm (``decentralized_auction``, ``decentralized_greedy_rr``) asks its ``local_optimizer``
-six questions and does not know which one it has; a local optimizer does not know the algorithm.
+An algorithm (``decentralized_auction``, ``decentralized_greedy_rr``, ``hierarchical_auction.runner``)
+asks its ``local_optimizer`` six questions and does not know which one it has; a local optimizer does
+not know the algorithm.
 ``linear.Linear``: replicas with a fixed capacity, the local problems of the project (the default).
 ``node_model.optimizer.NodeModel``: one container per function, with the nanoFaaS simulator.
 
@@ -30,7 +31,8 @@ class LocalOptimizer(Protocol):
     self, requests: pd.DataFrame, spare: np.ndarray, y: np.ndarray, first: str | None = None,
   ) -> tuple[pd.DataFrame, np.ndarray]:
     """The requests (columns i, j, f, d) with the ``d`` that each seller can serve, and the spare
-    capacity for them. A seller starts from the highest ``first``, or follows the order given."""
+    capacity for them. A seller starts from the highest ``first``, or follows the order given. An
+    algorithm may ask more than once, with the ``y`` agreed so far, before another question."""
 
   def settle(self, x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
     """Replicas and free memory for the traffic agreed so far, and the cost of the round."""

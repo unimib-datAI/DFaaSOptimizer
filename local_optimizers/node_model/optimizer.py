@@ -20,8 +20,7 @@ Call = Callable[[int, dict, dict, "dict | None"], dict]
 
 class NodeModel:
   """A ``LocalOptimizer``. ``steps`` has, for each time step, ``terms`` (load and values of every
-  node), ``rounds`` (times the capacity was announced) and the ``best`` solution, with the state of
-  its nodes."""
+  node) and the ``best`` solution, with its ``value`` and the state of its nodes."""
 
   name = "node-model"
 
@@ -50,6 +49,14 @@ class NodeModel:
     """Free memory in MB."""
     return np.array([answer[field] / 1e6 for answer in self.answers])
 
+  def _settle(self) -> None:
+    """After the sales, who sold or bought and who opened places chooses places and quotas again."""
+    if self.changed:
+      with step_time.parallel_phase():
+        for n in step_time.timed(sorted(self.changed)):
+          self._ask(n, {"settle": {"sold": self._named(self.sold[n])}})
+      self.changed.clear()
+
   def _check_traffic(self, y: np.ndarray) -> None:
     if not np.array_equal(self._table("state", "bought"), y.sum(axis=0)):
       raise RuntimeError("the nodes and the algorithm disagree on the traffic bought")
@@ -67,28 +74,30 @@ class NodeModel:
     }}
     load, gamma = _matrix(data, "incoming_load"), _matrix(data, "gamma")
     alpha, elsewhere = _matrix(data, "alpha"), _best_neighbour(data)
-    self.steps.append({"rounds": 0, "value": -np.inf, "best": None, "terms": [{
+    self.steps.append({"value": -np.inf, "best": None, "terms": [{
       name: {
         "load": _whole(load[n, f]), "alpha": alpha[n, f],
         "elsewhere": max(elsewhere[n, f], -gamma[n, f]), "gamma": gamma[n, f],
       } for f, name in enumerate(self.names)
     } for n in ctx.agents]})
     self.answers: list[dict] = [{"state": None} for _ in ctx.agents]
-    self.changed: set[int] = set()  # nodes whose places may be too many or too few
+    # nodes that opened places nobody was asked to use yet, and nodes to settle
+    self.opened: set[int] = set()
+    self.changed: set[int] = set()
     with step_time.parallel_phase():
       for n in step_time.timed(ctx.agents):
         self._ask(n, {"plan": {}})
     x = self._table("state", "kept")
+    self.sold = np.zeros(x.shape)
     return x, np.where(elsewhere > -gamma, load - x, 0.0), self._table("state", "concurrency"), self._memory()
 
   def capacity(self, x, y, r):
-    self.steps[-1]["rounds"] += 1
+    self._settle()
     load, spare = x + y.sum(axis=0), self._table("spare")
     return load + spare, spare, load
 
   def accept(self, requests, spare, y, first=None):
-    """Each seller takes what all its functions can bear together; then the nodes that sold or
-    bought choose places and quotas again."""
+    """Each seller takes what all its functions can bear together."""
     sending, receiving = y.sum(axis=1) > 1e-10, y.sum(axis=0) > 1e-10
     served, flows = requests.assign(d=0), np.zeros(y.shape)
     with step_time.parallel_phase():
@@ -108,30 +117,31 @@ class NodeModel:
           sending[i, f] |= quantity > 0
           receiving[j, f] |= quantity > 0
         self.changed.update({j, *rows["i"]})
-    sold = (y + flows).sum(axis=1)
-    with step_time.parallel_phase():
-      for n in step_time.timed(sorted(self.changed)):
-        self._ask(n, {"settle": {"sold": self._named(sold[n])}})
-    self.changed = set()
+    self.changed |= self.opened
+    self.opened.clear()
+    self.sold = (y + flows).sum(axis=1)
     # a seller that raised its concurrency gives more than it announced
     return served, np.maximum(spare, flows.sum(axis=0))
 
   def settle(self, x, y):
+    self._settle()
     self._check_traffic(y)
     return self._table("state", "concurrency"), self._memory(), -_local_objective(self.data, x, y)
 
   def grow(self, requests, r, rho):
+    self._settle()
     before = self._table("state", "concurrency")
     with step_time.parallel_phase():
       for j, asked in step_time.timed(requests.groupby("j"), key=lambda item: item[0]):
         counts = asked["f"].value_counts()
         self._ask(j, {"grow": {"requests": self._named(counts.get(f, 0) for f in range(len(self.names)))}})
-        self.changed.add(j)
+        self.opened.add(j)
     return self._table("state", "concurrency") - before, self._memory()
 
   def solution(self, x, y, r, rho):
     """Each node also keeps what it is worth keeping of the traffic nobody bought, and the rest
     goes to the cloud."""
+    self._settle()
     self._check_traffic(y)
     x, r, y = self._table("end", "kept"), self._table("end", "concurrency"), y.copy()
     z = _matrix(self.data, "incoming_load") - x - y.sum(axis=1)

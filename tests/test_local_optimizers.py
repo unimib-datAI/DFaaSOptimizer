@@ -20,12 +20,15 @@ import decentralized_greedy_rr  # noqa: E402
 import run_faasmacro  # noqa: E402
 import run_faasmadea  # noqa: E402
 from capture_baseline import config_for  # noqa: E402
+from hierarchical_auction import runner as hierarchical  # noqa: E402
+from hierarchical_auction.iterative_engine import IterativeHierarchicalAuctionEngine  # noqa: E402
 from local_optimizers.linear import Linear  # noqa: E402
 from local_optimizers.node_model import runner  # noqa: E402
 from local_optimizers.node_model.instance import write_instance  # noqa: E402
 from local_optimizers.node_model.optimizer import NodeModel  # noqa: E402
 from models.sp import LSP_detailed  # noqa: E402
 from remote_experiments.instances import load_materialized_instance  # noqa: E402
+from utils import communication  # noqa: E402
 
 DATA = ROOT / "tests" / "data" / "harmonization"
 INSTANCES = sorted(p for p in DATA.iterdir() if (p / "metadata.json").exists())
@@ -33,6 +36,8 @@ INSTANCES = sorted(p for p in DATA.iterdir() if (p / "metadata.json").exists())
 ALGORITHMS = {
   "one-shot": (decentralized_auction.run, {"detailed_init": True}),
   "greedy-rr": (decentralized_greedy_rr.run, {}),
+  "hierarchical-one-shot": (
+    partial(hierarchical.run, engine_class=IterativeHierarchicalAuctionEngine), {"detailed_init": True}),
 }
 every_algorithm = pytest.mark.parametrize("algorithm", ALGORITHMS)
 
@@ -175,20 +180,22 @@ def test_prices_and_schedules_are_the_same(options, tmp_path):
 def test_the_name_of_the_optimizer_ends_the_name_of_the_method(algorithm, tmp_path):
   config = config_for(INSTANCES[0], tmp_path, steps=1)
   folder = run_old_formula(config, algorithm, functions_of(INSTANCES[0]))
-  method = {"one-shot": "MADEA-one-shot", "greedy-rr": "Greedy-RR"}[algorithm] + "-old-formula"
+  method = {"one-shot": "MADEA-one-shot", "greedy-rr": "Greedy-RR"}.get(algorithm, algorithm) + "-old-formula"
   assert list(pd.read_csv(folder / "obj.csv").columns) == [method]
   saved = json.loads((folder / "config.json").read_text())
   assert (saved["algorithm"], saved["local_reference"]) == (method, "old-formula")
   assert Linear(LSP_detailed).name == "LSP_detailed"
 
 
-@pytest.mark.parametrize("options", [
-  {"rules": {}}, {"detailed_init": True}, {"selective_memory": True}, {"refine_welfare": True},
-], ids=lambda options: next(iter(options)))
-def test_linear_options_and_a_local_optimizer_are_an_error(options, tmp_path):
+@pytest.mark.parametrize("module, options", [
+  (decentralized_auction, {"rules": {}}), (decentralized_auction, {"detailed_init": True}),
+  (decentralized_auction, {"selective_memory": True}), (decentralized_auction, {"refine_welfare": True}),
+  (hierarchical, {"detailed_init": True}), (hierarchical, {"refine_welfare": True}),
+], ids=lambda value: next(iter(value)) if isinstance(value, dict) else value.__name__.split(".")[0])
+def test_linear_options_and_a_local_optimizer_are_an_error(module, options, tmp_path):
   config = config_for(INSTANCES[0], tmp_path / "out", steps=1)
   with pytest.raises(ValueError, match="local_optimizer"):
-    decentralized_auction.run(config, 0, local_optimizer=OldFormula(1, "one-shot"), **options)
+    module.run(config, 0, local_optimizer=OldFormula(1, "one-shot"), **options)
   assert not (tmp_path / "out").exists()
 
 
@@ -276,6 +283,122 @@ def test_the_auction_goes_on_from_the_last_answers(tmp_path):
   assert_same_decisions(folder, run_linear(config_for(INSTANCES[0], tmp_path / "b", steps=1), "one-shot"))
 
 
+class HierarchicalWitness(Witness):
+  """The higher levels may sell more than once before the traffic is settled."""
+
+  def plan(self, ctx, data):
+    self.sold, self.sales = np.zeros((ctx.Nn, ctx.Nn, ctx.Nf)), []
+    return super().plan(ctx, data)
+
+  def accept(self, requests, spare, y, first=None):
+    np.testing.assert_array_equal(y, self.y + self.sold)
+    served, spare = super(Witness, self).accept(requests, spare, y, first)
+    np.add.at(self.sold, (served["i"], served["j"], served["f"]), served["d"])
+    return served, spare
+
+  def settle(self, x, y):
+    # the first level may leave out offers that are too low
+    assert (y <= self.y + self.sold).all()
+    self.sales.append(np.array_equal(y, self.y + self.sold))
+    self.sold[:] = 0
+    return super().settle(x, y)
+
+
+def hard_config(nodes, seed, folder):
+  """Much traffic, little memory, and bids that become convenient only at the higher levels."""
+  pick, nodes = random.Random(seed), deepcopy(nodes)
+  for machine in nodes["nodes"]:
+    machine["ram_bytes"] = pick.choice([200, 400, 800]) * 1_000_000
+    machine["load"] = {name: [steps * pick.choice([1, 3, 6])] for name, (steps,) in machine["load"].items()}
+  config = config_of(nodes, folder)
+  config["solver_options"]["auction"].update(
+    eta=[0.0, 0.3, 0.6], latency_weight=pick.choice([0.0, 0.1]), fairness_weight=pick.choice([0.0, 0.3]))
+  return config
+
+
+def test_the_hierarchy_goes_on_from_the_last_answers(tmp_path, monkeypatch):
+  """The higher levels sell too, one after the other, and ``Linear`` and nodes with its formula agree."""
+  sold = []
+  higher_levels = IterativeHierarchicalAuctionEngine.run_higher_levels
+
+  def spy(self, **inputs):
+    result = higher_levels(self, **inputs)
+    sold.append(sum(a.quantity for a in result.accepted_allocations))
+    return result
+
+  monkeypatch.setattr(IterativeHierarchicalAuctionEngine, "run_higher_levels", spy)
+  opened, higher = 0, 0
+  for seed in range(8):
+    nodes, name = random_nodes(seed), "hierarchical-one-shot"
+    expected = run_linear(hard_config(nodes, seed, tmp_path / f"a{seed}"), name)
+    sold.clear()
+    witness = HierarchicalWitness(LSP_detailed)
+    run, _ = ALGORITHMS[name]
+    folder = Path(run(hard_config(nodes, seed, tmp_path / f"b{seed}"), 0, True, True, local_optimizer=witness))
+    assert_same_decisions(folder, expected)
+    opened, higher = opened + witness.opened, higher + (sum(sold) > 0)
+    assert_same_decisions(run_old_formula(hard_config(nodes, seed, tmp_path / f"c{seed}"), name, 3), expected)
+  assert opened > 0 and higher >= 2
+
+
+class Sellers:
+  """Sellers that serve at most ``limits[j, f]`` in all, whatever they announced."""
+
+  def __init__(self, limits):
+    self.limits, self.asked = dict(limits), []
+
+  def accept(self, requests, spare, y, first=None):
+    self.asked.append((requests.copy(), np.array(spare), y.copy(), first))
+    served = []
+    for j, f, d in zip(requests["j"], requests["f"], requests["d"]):
+      served.append(min(d, self.limits[j, f]))
+      self.limits[j, f] -= served[-1]
+    return requests.assign(d=served), spare
+
+
+def higher_levels(engine_class, sellers, demand, spare):
+  """Two buyers (0 and 1) and two sellers (2 and 3), all neighbours; the last node is far away."""
+  linked = np.zeros((5, 5))
+  linked[:4, :4] = 1 - np.eye(4)
+  linked[3, 4] = linked[4, 3] = 1
+  engine = engine_class(linked, 2, np.ones(2), auction_options={"eta": 0.0, "epsilon": 0.01},
+                        local_optimizer=sellers)
+  return engine.run_higher_levels(
+    y=np.zeros((5, 5, 2)), omega=np.array(demand, float), residual_capacity=np.array(spare, float),
+    node_prices=np.zeros((5, 2)), latency=np.zeros((5, 5)), fairness=np.zeros((5, 2)))
+
+
+NOTHING = [0, 0]
+
+
+def test_the_sellers_have_the_last_word_at_the_higher_levels():
+  """Seller 3 announced 5 of each function, but not together: it takes 5 and 1. What it refuses goes
+  to seller 2 in the next round, and nobody asks seller 3 for that function again."""
+  sellers = Sellers({(3, 0): 5, (3, 1): 1, (2, 0): 9, (2, 1): 9})
+  result = higher_levels(IterativeHierarchicalAuctionEngine, sellers, [[5, 4], *[NOTHING] * 4],
+                         [NOTHING, NOTHING, [9, 9], [5, 5], NOTHING])
+  assert result.y[0, 3].tolist() == [5, 1] and result.y[0, 2].tolist() == [0, 3]
+  assert not result.omega.any()
+  assert sum(a.quantity for a in result.accepted_allocations) == 9
+  assert all(a.tokens == a.quantity for a in result.accepted_allocations)
+  (requests, spare, y, first), (again, left, sold, _) = sellers.asked
+  assert (first, spare[3].tolist(), y.any()) == ("b", [5, 5], False)
+  assert requests[["i", "j", "f", "d"]].to_numpy().tolist() == [[0, 3, 0, 5], [0, 3, 1, 4]]
+  assert (requests["b"] > 0).all()
+  assert again[["i", "j", "f", "d"]].to_numpy().tolist() == [[0, 2, 1, 3]]
+  assert left[3].tolist() == [0, 0] and sold[0, 3].tolist() == [5, 1]
+
+
+@pytest.mark.parametrize("engine_class", [hierarchical.HierarchicalAuctionEngine, IterativeHierarchicalAuctionEngine])
+def test_sellers_that_refuse_everything_end_the_higher_levels(engine_class):
+  sellers = Sellers({(j, f): 0 for j in range(5) for f in range(2)})
+  result = higher_levels(engine_class, sellers, [[5, 4], [0, 2], *[NOTHING] * 3],
+                         [NOTHING, NOTHING, [9, 9], [5, 5], NOTHING])
+  assert not result.y.any() and result.accepted_allocations == []
+  assert result.omega.tolist() == [[5, 4], [0, 2], *[NOTHING] * 3]
+  assert len(sellers.asked) <= 2  # once for each level
+
+
 @every_algorithm
 @pytest.mark.parametrize("accepted", ["less", "more"])
 def test_the_sellers_have_the_last_word(accepted, algorithm, tmp_path, monkeypatch):
@@ -317,22 +440,40 @@ def small_market(nodes, accepted=None):
             "free_bytes": 0, "end_free_bytes": 0}
 
   per_node = {name: {(n + 1, 1): 1 for n in range(nodes)}
-              for name in ("incoming_load", "alpha", "gamma", "delta", "demand")}
-  data = {None: {"Nn": {None: nodes}, "Nf": {None: 1}, "neighborhood": {}, **per_node}}
+              for name in ("alpha", "gamma", "delta", "demand")}
+  pairs = [(n + 1, m + 1) for n in range(nodes) for m in range(nodes)]
+  data = {None: {
+    "Nn": {None: nodes}, "Nf": {None: 1}, **per_node, "incoming_load": {(n + 1, 1): 3 for n in range(nodes)},
+    "neighborhood": {(n, m): int(n != m) for n, m in pairs}, "beta": {(n, m, 1): 0.5 for n, m in pairs},
+    "memory_capacity": {n + 1: 0 for n in range(nodes)},
+  }}
   model = NodeModel(["f0"], call)
   model.plan(SimpleNamespace(agents=list(range(nodes))), data)
   asked.clear()
   return model, asked
 
 
-def test_a_node_that_opened_places_is_asked_again():
-  """It must release those it does not need, even if it sold nothing."""
+@pytest.mark.parametrize("question", ["settle", "capacity", "grow", "solution"])
+def test_nodes_settle_once_when_the_sales_are_over(question):
+  """The places opened stay while sellers are still asked, and are released if nobody needs them:
+  not before a sale, or nobody could buy them."""
   model, asked = small_market(4, accepted=[2])
-  y, spare = np.zeros((4, 4, 1)), np.full((4, 1), 3.0)
-  model.grow(pd.DataFrame({"i": [1], "j": [0], "f": [0]}), np.ones((4, 1)), np.zeros(4))
-  model.accept(pd.DataFrame({"i": [1], "j": [2], "f": [0], "d": [2]}), spare, y)
-  assert [(n, next(iter(step))) for n, step in asked] == [
-    (0, "grow"), (2, "accept"), (0, "settle"), (1, "settle"), (2, "settle")]
+  x, r, y, spare = np.ones((4, 1)), np.ones((4, 1)), np.zeros((4, 4, 1)), np.full((4, 1), 3.0)
+  model.grow(pd.DataFrame({"i": [1], "j": [0], "f": [0]}), r, np.zeros(4))
+  model.capacity(x, y, r)
+  for buyer, seller in ((1, 2), (3, 0)):
+    model.accept(pd.DataFrame({"i": [buyer], "j": [seller], "f": [0], "d": [2]}), spare, y)
+    y[buyer, seller, 0] = 2
+  steps = [(n, next(iter(step))) for n, step in asked]
+  assert steps == [(0, "grow"), (2, "accept"), (0, "accept")]
+  asked.clear()
+  arguments = {"settle": (x, y), "capacity": (x, y, r), "solution": (x, y, r, None),
+               "grow": (pd.DataFrame({"i": [1], "j": [2], "f": [0]}), r, None)}[question]
+  getattr(model, question)(*arguments)
+  getattr(model, question)(*arguments)
+  settled = [(n, step["settle"]["sold"]["f0"]) for n, step in asked if "settle" in step]
+  assert settled == [(0, 0), (1, 2), (2, 0), (3, 2)]
+  assert "settle" in asked[0][1]
 
 
 @pytest.mark.parametrize("first, order, left", [("b", [4, 3], [0, 0, 4]), (None, [3, 4], [3, 0, 1])])
@@ -525,8 +666,11 @@ def test_the_plan_is_sound(seed, algorithm, tmp_path, monkeypatch):
     return remember
 
   monkeypatch.setattr(runner, "node_plan", spy)
+  rounds = []
+  monkeypatch.setattr(communication, "begin_round", rounds.append)  # only counts messages, off here
   method = partial(runner.run, algorithm=ALGORITHMS[algorithm][0])
   out, (step,) = run_nodes(nodes, tmp_path, runner=method)
+  assert step["rounds"] == len(rounds)
   names = list(nodes["functions"])
   # the report is about the plan in the files
   saved = pd.read_csv(out / "LSPc_solution.csv").iloc[0]

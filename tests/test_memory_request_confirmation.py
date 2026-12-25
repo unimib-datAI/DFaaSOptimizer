@@ -256,11 +256,10 @@ def test_one_shot_and_classic_keep_memory_only_without_capacity_bids(monkeypatch
   from local_optimizers import linear
   from hierarchical_auction import runner as classic
   state, kwargs = three_node_case(demand, 0.)
-  owner = classic if variant == 'classic' else linear
   def solve(data, *args, **kw):
     return (data, kwargs['sp_x'], None, None, kwargs['sp_omega'], state.sp_r,
       state.sp_rho, np.zeros((3, 1)), {'tot': 0.}, {'tot': 'optimal'}, {'tot': 0.})
-  monkeypatch.setattr(owner, 'solve_subproblem', solve)
+  monkeypatch.setattr(linear, 'solve_subproblem', solve)
   ctx = runner_context(kwargs)
   ctx.solver_options = {'auction': kwargs['auction_options']}
   ctx.solver_options['auction']['memory_bid_value'] = 'bid' if variant.endswith('-b') else 'beta'

@@ -4,7 +4,6 @@ from run_faasmacro import (
 )
 from run_faasmadea import (
   check_stopping_criteria,
-  compute_residual_capacity,  # noqa: F401 (re-exported: hierarchical_auction.runner)
   define_bids,  # noqa: F401 (default rules, resolved at call time)
   evaluate_bids,  # noqa: F401 (default rules, resolved at call time)
   neigh_dict_to_matrix,  # noqa: F401 (re-exported: hierarchical_auction.runner)

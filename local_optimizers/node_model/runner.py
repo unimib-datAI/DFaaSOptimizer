@@ -6,17 +6,28 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
+from functools import partial
 from pathlib import Path
+
+import pandas as pd
 
 import decentralized_auction
 import decentralized_greedy_rr
+import hierarchical_auction.runner
+from hierarchical_auction.iterative_engine import IterativeHierarchicalAuctionEngine
 from local_optimizers.node_model.instance import SETTINGS, load_nodes
 from local_optimizers.node_model.node_plan import node_plan
 from local_optimizers.node_model.optimizer import Call, NodeModel
 from utils.common import load_configuration
 
-ALGORITHMS = {"one-shot": decentralized_auction.run, "greedy-rr": decentralized_greedy_rr.run}
+ALGORITHMS = {
+  "one-shot": decentralized_auction.run,
+  "greedy-rr": decentralized_greedy_rr.run,
+  "hierarchical-one-shot": partial(
+    hierarchical_auction.runner.run, engine_class=IterativeHierarchicalAuctionEngine),
+}
 
 
 def run(
@@ -31,8 +42,10 @@ def run(
   local_optimizer = NodeModel(list(nodes["functions"]), call)
   folder = algorithm(config, parallelism, log_on_file, disable_plotting, local_optimizer=local_optimizer)
   shutil.copy2(Path(config["limits"]["path"]) / "nodes.json", folder)
+  endings = pd.read_csv(Path(folder) / "termination_condition.csv").iloc[:, -1]
   steps = [
-    {"step": t, "rounds": step["rounds"], **report(nodes, step["terms"], step["best"], call)}
+    {"step": t, "rounds": int(re.findall(r"\(it: (\d+)", endings[t])[0]) + 1,
+     **report(nodes, step["terms"], step["best"], call)}
     for t, step in enumerate(local_optimizer.steps)
   ]
   (Path(folder) / "node_model.json").write_text(json.dumps(steps, indent=1) + "\n")

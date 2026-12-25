@@ -381,8 +381,9 @@ next campaign provisioning.
 
 ### Local optimizers: how each node decides, apart from the algorithm
 
-The one-shot auction and Greedy-RR take a `local_optimizer` ([`local_optimizers`](local_optimizers/__init__.py)):
-an object that answers for the nodes (what they keep, what more they can serve, what they accept, when they grow).
+The one-shot auction, the hierarchical one-shot and Greedy-RR take a `local_optimizer`
+([`local_optimizers`](local_optimizers/__init__.py)): an object that answers for the nodes (what they keep, what
+more they can serve, what they accept, when they grow).
 Without it they use `Linear`, the local problems they always had, with the same results.
 
 `NodeModel` plans one container per function (concurrency, CPU quota, memory) with the nanoFaaS performance

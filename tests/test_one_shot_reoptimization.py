@@ -18,7 +18,7 @@ from utils import step_time
 @pytest.mark.parametrize('condition', ['optimal', 'maxTimeLimit', 'optimal-maxTimeLimit'])
 def test_unchanged_rounds_reuse_only_optima(variant, condition, monkeypatch):
   is_hierarchical = variant.startswith('hierarchical')
-  module, owner = (hierarchy, hierarchy) if is_hierarchical else (auction, linear)
+  module, owner = hierarchy if is_hierarchical else auction, linear
   config = json.loads((Path(__file__).parents[1] /
                       'experiments/madea_pg_compact/catalog_config_overnight.json').read_text())
   config['max_iterations'] = 4

@@ -33,7 +33,11 @@ from local_optimizers.node_model.instance import load_nodes, write_instance
 
 LINKS = [[1, 2], [0, 2], [0, 1, 3, 4], [2, 4], [2, 3]]
 ROWS = [(5, "random"), (10, "random"), (5, "overloaded"), (10, "overloaded")]
-LINEAR = {"one-shot": partial(decentralized_auction.run, detailed_init=True), "greedy-rr": decentralized_greedy_rr.run}
+LINEAR = {
+  "one-shot": partial(decentralized_auction.run, detailed_init=True),
+  "greedy-rr": decentralized_greedy_rr.run,
+  "hierarchical-one-shot": partial(runner.ALGORITHMS["hierarchical-one-shot"], detailed_init=True),
+}
 EXAMPLE = Path(__file__).parent / "example" / "config.json"
 
 

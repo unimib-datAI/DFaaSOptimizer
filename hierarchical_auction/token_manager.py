@@ -116,6 +116,10 @@ class CapacityTokenManager:
       )
       self._pending[node][function].clear()
 
+  def close(self, node: int, function: int) -> None:
+    """The node sells no more of this function."""
+    self._current_tokens[node, function] = 0
+
   def clear_pending_requests(self) -> None:
     """Discard this round's offers while retaining all committed capacity."""
     for node_requests in self._pending:

@@ -8,6 +8,7 @@ neighbour and how many to the cloud. The algorithm does not change:
 |---|---|---|
 | `MADEA-one-shot-node-model` | `decentralized_auction.py` | `MADEA-one-shot-detailed` |
 | `Greedy-RR-node-model` | `decentralized_greedy_rr.py` | `Greedy-RR` |
+| `hierarchical-one-shot-node-model` | `hierarchical_auction/runner.py` | `hierarchical-one-shot-detailed` |
 
 What changes is the answer of each node:
 
@@ -36,7 +37,7 @@ cargo build --release --locked
 # here; solver_options.node_model.command in the configuration is the path of nanofaas-sim (default: from PATH)
 PATH="$PATH:/path/to/nanofaas-simulator-rust/target/release" \
   uv run python -m local_optimizers.node_model.runner \
-    -c local_optimizers/node_model/example/config.json    # --algorithm greedy-rr for the other method
+    -c local_optimizers/node_model/example/config.json    # --algorithm greedy-rr or hierarchical-one-shot for the others
 ```
 
 Three nodes and two functions, for two time steps. In the first step the first node is asked for more than
@@ -105,9 +106,14 @@ pair is `value`, the second `value_per_request`.
 | 5 functions, two nodes overloaded | 0.67 / 0.41 | 0.76 / 0.50 | 0% | 3% | 1.3 s |
 | 10 functions, two nodes overloaded | 0.51 / 0.33 | 0.63 / 0.41 | 0% | 2% | 1.5 s |
 
-The auction is a little better in six of the eight values and needs 10-12 rounds instead of 3. Neighbours never
-made one of these cases worse. "Over a limit" is by more than 10%: the model is wrong by a few
-percent.
+The auction is a little better in six of the eight values and needs 10-12 rounds instead of 3.
+
+`hierarchical-one-shot-node-model` has the values of `MADEA-one-shot-node-model` (the means differ by less than
+0.001, a single case by 0.02 at most, for better or for worse). Its higher levels sell something in about half of
+the cases, but to the same direct neighbours that the first level reaches.
+
+With all three, neighbours never made one of these cases worse. "Over a limit" is by more than 10%: the model is
+wrong by a few percent.
 
 The plans of `MADEA-one-shot-detailed` on the same cases, with its replicas as places of one container:
 
@@ -123,7 +129,7 @@ above: it respects neither the limits of the functions nor the 80% of the CPUs, 
 slow answer. With two overloaded nodes it loses about 40% of the requests and each request is worth half; `value`
 hides it, because most of its pairs are on the three idle nodes.
 
-Both methods take about 0.2 s with 5 functions and 0.5-0.6 s with 10, if the nodes work in parallel
+The three methods take about 0.2 s with 5 functions and 0.5-0.6 s with 10, if the nodes work in parallel
 (Apple M3 Pro, without the final check).
 
 ## Limits
