@@ -1,0 +1,126 @@
+# One-shot auction with the nanoFaaS node model
+
+`one-shot-node-model` decides, for every node and function, how many requests stay local, how many go to
+each neighbour and how many to the cloud, like `MADEA-one-shot-detailed` (`decentralized_auction.py`). The
+auction is the same: bids, prices, rounds and stopping rules, and sellers never see the `beta` of the buyers.
+What changes is the answer of each node.
+
+| | `MADEA-one-shot-detailed` | `one-shot-node-model` |
+|---|---|---|
+| A function on a node | Replicas, each with a fixed capacity | One container, with a concurrency, a CPU quota and memory |
+| What a node can serve | replicas × `max_utilization` / `demand` | What keeps **all** its functions within their p95 and mean queue, for a performance model of the node |
+| "Start more replicas" | The fewest replicas that serve more requests | The fewest requests in parallel that do |
+| Traffic nobody bought | Goes to the cloud | Stays local if it is worth it, otherwise goes to the cloud |
+
+The model is `node-predict` of [nanofaas-simulator-rust](https://github.com/miciav/nanofaas-simulator-rust);
+its command `nanofaas-sim node-plan` answers for one node at a time. No part looks at all the nodes together.
+Rules of a node:
+
+- quotas are multiples of 0.2 CPU; quotas and memory take at most 80% of the node;
+- a node chooses the concurrency first. The smallest quota follows from it (all the requests in parallel
+  must end within the longest p95) and grows only if the traffic needs it;
+- what a node decided on its own can grow during the auction, never shrink: neighbours get what is left.
+
+## Run the example
+
+```sh
+# in nanofaas-simulator-rust
+cargo build --release --locked
+
+# here; solver_options.node_model.command in the configuration is the path of nanofaas-sim (default: from PATH)
+PATH="$PATH:/path/to/nanofaas-simulator-rust/target/release" \
+  uv run python -m one_shot_node_model.runner -c one_shot_node_model/example/config.json
+```
+
+Three nodes and two functions, for two time steps. In the first step the first node is asked for more than
+twice the CPU it may assign: it keeps all of `matrix` and little of `memory`, sells most of the rest and sends
+what is left to the cloud.
+
+## Input: `nodes.json`
+
+The method needs an instance with real nodes: `"instance_type": "materialized"` and, in the folder `path`,
+`nodes.json` beside the usual files.
+
+- `functions`: for each one the measured profile (`cost_s` CPU-seconds of a request, `overhead_s`, `handoff_s`,
+  `shared_core_slowdown`, `memory`), its limits (`p95_max_s`, `queued_max` = mean requests in the queue) and the
+  value of a request: `alpha` served locally, `beta` served by a neighbour, `gamma` cost of the cloud, `lost`
+  cost of a lost one.
+- `nodes`: CPUs, physical cores, speed, places in the queue, longest wait, memory, `neighbours` (positions of
+  other nodes in this list, from 0), and `load` for each time step in multiples of `flow_step` (0.1 requests
+  per second: 140 is 14 requests per second).
+- `settings` (blocks of CPU, shares, `flow_step`, `max_concurrency`) and `check` (duration and seed of the
+  final simulation) may be left out: the example has the default values.
+
+After changing `nodes.json`, write the other files again, so that every method solves the same instance:
+
+```sh
+uv run python -m one_shot_node_model.instance one_shot_node_model/example/three_nodes
+```
+
+For the linear methods a replica is a container with one request at a time, of the largest memory it uses.
+
+## Output
+
+The same files as the other methods; `replicas` is the concurrency. In addition `node_model.json`, by time step:
+
+- `nodes`: for each node and function concurrency, quota, memory, requests per second kept, bought, sold to each
+  neighbour and sent to the cloud, what the model expects (`predicted`) and what the simulator of the node
+  measures with that plan (`simulated`): latency, queue, CPU, memory, part of the requests lost;
+  An open container without requests has only its memory;
+- `value`: value of the plan, expected and simulated. For each node and function it divides by the load, then
+  takes the mean, as the auction does: a function almost without requests counts as much as an overloaded one;
+- `value_per_request`: the same value divided by all the requests; `traffic`: shares by destination; `rounds`;
+- `over_limit`: functions beyond one of their limits in the simulation, even by little.
+
+`obj.csv` has the objective of the other methods, which does not count lost requests.
+
+## What neighbours are worth
+
+`benefit.py`: five nodes from 1 to 8 CPUs, 20 random cases per row, p95 within 1 s and mean queue within 2. All
+the values are measured by the simulator of the node; 1 is every request served locally. The first value of each
+pair is `value`, the second `value_per_request`.
+
+| Cases | Alone | With neighbours | Requests lost | Functions over a limit | Longest p95 |
+|---|---:|---:|---:|---:|---:|
+| 5 functions, random loads | 0.66 / 0.66 | 0.75 / 0.73 | 0% | 4% | 1.3 s |
+| 10 functions, random loads | 0.50 / 0.58 | 0.63 / 0.68 | 0% | 4% | 1.4 s |
+| 5 functions, two nodes overloaded | 0.67 / 0.41 | 0.76 / 0.51 | 0% | 3% | 1.3 s |
+| 10 functions, two nodes overloaded | 0.51 / 0.33 | 0.65 / 0.41 | 0% | 3% | 1.4 s |
+
+Neighbours never made one of these cases worse. "Over a limit" is by more than 10%: the model is wrong by a few
+percent.
+
+The plans of `MADEA-one-shot-detailed` on the same cases, with its replicas as places of one container:
+
+| Cases | Value | Requests lost | Functions over a limit | Longest p95 |
+|---|---:|---:|---:|---:|
+| 5 functions, random loads | 0.93 / 0.88 | 6% | 34% | 3.6 s |
+| 10 functions, random loads | 0.94 / 0.91 | 4% | 34% | 4.8 s |
+| 5 functions, two nodes overloaded | 0.67 / 0.23 | 38% | 37% | 5.0 s |
+| 10 functions, two nodes overloaded | 0.69 / 0.20 | 40% | 37% | 5.7 s |
+
+It counts the memory but not the CPU, so it keeps almost everything. With random loads its value is higher than
+above: it respects neither the limits of the functions nor the 80% of the CPUs, and the value has no term for a
+slow answer. With two overloaded nodes it loses about 40% of the requests and each request is worth half; `value`
+hides it, because most of its pairs are on the three idle nodes.
+
+The whole auction takes about 0.2 s with 5 functions and 0.5-0.6 s with 10, if the nodes work in parallel
+(Apple M3 Pro, without the final check).
+
+## Limits
+
+- Costs were measured with quotas of 0.5, 1 and 2 CPUs, never below 0.5.
+- What a node sells is bounded by the limits of its functions, not by the requests it may lose: with a `p95_max_s`
+  longer than `deadline_s` a neighbour can make things worse.
+- There is no network time: a far neighbour can only be made less convenient with `latency_weight`.
+- One time step at a time, with a constant load: queues and warm containers do not pass to the next step.
+- No GPU (`dp_device` and `compute_device` change nothing here) and no `communication_metrics`.
+- The method runs on its own and is not in `methods.py`: the tests of that list run every method on
+  instances without `nodes.json`.
+
+## Files and tests
+
+`rules.py` has the rules given to the auction, `node_plan.py` the call to the simulator, `runner.py` the run and
+the report, `instance.py` the instances, `benefit.py` the comparison above. The tests are in
+`tests/test_one_shot_node_model.py`: with nodes that answer with the linear formula the results are those of
+`MADEA-one-shot-detailed`. Those with the real nodes need `NANOFAAS_SIM=/path/to/nanofaas-sim`.

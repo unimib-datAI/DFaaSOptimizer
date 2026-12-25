@@ -1,0 +1,11 @@
+{
+ "schema_version": 1,
+ "suite": "one-shot-node-model",
+ "files": {
+  "base_instance_data.json": "d5f032aee0ee6c7a140e0706ad481712add67756d8aee886318b71423b820c83",
+  "load_limits.json": "e866182dc47fe1e55fcb78a2892a40ed4d707aa0ba290fddf6e9f42bcf633231",
+  "input_requests_traces.json": "a14b37cdaf4aa623aca5f8b95a0cc416660808e633a22beb7bc4f4e3f3239b72",
+  "graph.json": "2227ae7c2bd0293860ac30dff9638fac62a5d73aa3dcde4cd38f176e4a05d074",
+  "nodes.json": "94f78a0e8127324067983ad616ecd6129c64f6618390063ac2719a5aada68e7f"
+ }
+}

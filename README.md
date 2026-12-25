@@ -379,6 +379,13 @@ so final results need not match a slower run stopped by its time limit. Existing
 remote runs keep their provisioned code; the optimization takes effect on the
 next campaign provisioning.
 
+### One-shot-node-model: the detailed one-shot auction with a model of the real node
+
+`MADEA-one-shot-detailed` in which each node plans one container per function (concurrency,
+CPU quota, memory) with the nanoFaaS performance model instead of a linear capacity. It needs
+instances with real nodes and is not in the method registry: see
+[`one_shot_node_model/README.md`](one_shot_node_model/README.md).
+
 ### MADEA-PG: auction initialization and welfare refinement
 
 Local optimization uses the configured Pyomo solver by default. Enable the

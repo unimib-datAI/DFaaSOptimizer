@@ -33,6 +33,9 @@ from utils.selective_memory import SelectiveMemory
 
 log = run_log.logger(__name__)
 
+# what a node decides on its own, besides RULE_NAMES: ``one_shot_node_model`` replaces these too
+LOCAL_RULES = ("solve_subproblem", "compute_residual_capacity", "compute_social_welfare", "combine_solutions")
+
 
 def parse_arguments() -> argparse.Namespace:
   """
@@ -101,6 +104,7 @@ def run(
 def _solve_step(ctx, t: int, data: dict, *, rules: dict, refinement, detailed_init=False, selective_memory=False) -> run_frame.StepResult:
   """One-shot auction rounds (a fixed reference is not used); with ``refinement``
   (PG) the bounded potential-game refinement of the centralized incumbent."""
+  rules = {**{name: globals()[name] for name in LOCAL_RULES}, **rules}
   Nn, Nf, tolerance = ctx.Nn, ctx.Nf, ctx.tolerance
   memory_selector = SelectiveMemory() if selective_memory else None
   auction_options = ctx.solver_options["auction"]
@@ -112,10 +116,10 @@ def _solve_step(ctx, t: int, data: dict, *, rules: dict, refinement, detailed_in
   sp_data = deepcopy(data)
   (
     sp_data, sp_x, _, _, sp_omega, sp_r, sp_rho, sp_U, obj, tc, sp_runtime
-  ) = solve_subproblem(
+  ) = rules["solve_subproblem"](
     sp_data, ctx.agents, sp, ctx.solver_name, ctx.general_options, ctx.parallelism
   )
-  welfare = cache_fixed_welfare(lambda y, omega: compute_social_welfare(
+  welfare = cache_fixed_welfare(lambda y, omega: rules["compute_social_welfare"](
     spr, sp_data, ctx.agents, ctx.solver_name, ctx.general_options,
     y, omega, ctx.parallelism, sp_x,
   ))
@@ -146,7 +150,7 @@ def _solve_step(ctx, t: int, data: dict, *, rules: dict, refinement, detailed_in
       log.info("    it = %s", it)
     # compute residual computational capacity
     s = step_time.now()
-    capacity, blackboard, ell = compute_residual_capacity(
+    capacity, blackboard, ell = rules["compute_residual_capacity"](
       sp_x, y, sp_r, sp_data
     )
     e = step_time.now()
@@ -249,7 +253,7 @@ def _solve_step(ctx, t: int, data: dict, *, rules: dict, refinement, detailed_in
           )
     with step_time.untimed():
       # merge solutions and compute the centralized objective value
-      csol = combine_solutions(
+      csol = rules["combine_solutions"](
         Nn, Nf, sp_data, loadt,
         sp_x, sp_r, sp_rho,
         None, y, None, None, None, None
