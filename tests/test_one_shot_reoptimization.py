@@ -10,6 +10,7 @@ import pytest
 
 import decentralized_auction as auction
 from hierarchical_auction import runner as hierarchy
+from local_optimizers import linear
 from utils import step_time
 
 
@@ -17,7 +18,7 @@ from utils import step_time
 @pytest.mark.parametrize('condition', ['optimal', 'maxTimeLimit', 'optimal-maxTimeLimit'])
 def test_unchanged_rounds_reuse_only_optima(variant, condition, monkeypatch):
   is_hierarchical = variant.startswith('hierarchical')
-  module = hierarchy if is_hierarchical else auction
+  module, owner = (hierarchy, hierarchy) if is_hierarchical else (auction, linear)
   config = json.loads((Path(__file__).parents[1] /
                       'experiments/madea_pg_compact/catalog_config_overnight.json').read_text())
   config['max_iterations'] = 4
@@ -39,7 +40,7 @@ def test_unchanged_rounds_reuse_only_optima(variant, condition, monkeypatch):
     max_iterations=4, time_limit=60, agents=[0, 1], solver_name='missing_solver', parallelism=0,
     neighborhood=np.ones((2, 2))-np.eye(2), latency=np.zeros((2, 2)), dense_latency=np.zeros((2, 2)))
   calls, rounds = [], []
-  real_welfare = module.compute_social_welfare
+  real_welfare = owner.compute_social_welfare
 
   def welfare(*args):
     calls.append(args[5].copy())
@@ -78,7 +79,7 @@ def test_unchanged_rounds_reuse_only_optima(variant, condition, monkeypatch):
         y[0, 1, 0] += 1
       return SimpleNamespace(y=y, accepted_allocations=[1] if accepted else [])
 
-  monkeypatch.setattr(module, 'compute_social_welfare', welfare)
+  monkeypatch.setattr(owner, 'compute_social_welfare', welfare)
   monkeypatch.setattr(module, 'check_stopping_criteria', stop)
   rules = dict(define_bids=define, evaluate_bids=evaluate, start_additional_replicas=allocate)
   if is_hierarchical:
@@ -104,7 +105,7 @@ def test_unchanged_rounds_reuse_only_optima(variant, condition, monkeypatch):
   run(1)
   assert len(calls) == 2 * count
   # The uncached execution must produce exactly the same solution.
-  monkeypatch.setattr(module, 'cache_fixed_welfare', lambda solve: solve)
+  monkeypatch.setattr(owner, 'cache_fixed_welfare', lambda solve: solve)
   expected = run(0)
   for key, array in actual.solutions['LSPc'].items():
     np.testing.assert_array_equal(array, expected.solutions['LSPc'][key])

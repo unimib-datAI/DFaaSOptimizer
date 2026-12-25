@@ -1,6 +1,6 @@
 """Instances with real nodes: ``nodes.json`` and, from it, the data every method reads.
 
-  python -m one_shot_node_model.instance FOLDER    # after writing or changing FOLDER/nodes.json
+  python -m local_optimizers.node_model.instance FOLDER    # after writing or changing FOLDER/nodes.json
 
 The other methods know replicas with a linear capacity: here one of theirs is a container
 that serves one request at a time, on the share of the memory that may be assigned.
@@ -30,11 +30,11 @@ def load_nodes(folder: str | Path) -> dict:
   """``nodes.json`` of an instance, if the other files were written from it."""
   path, metadata = Path(folder) / "nodes.json", Path(folder) / "metadata.json"
   if not path.is_file():
-    raise ValueError(f"missing instance file: {path} (one-shot-node-model needs the real nodes)")
+    raise ValueError(f"missing instance file: {path} (the node model needs the real nodes)")
   files = json.loads(metadata.read_text())["files"] if metadata.is_file() else {}
   if files.get("nodes.json") != _sha256(path):
     raise ValueError(f"{path} changed: write the other files again with "
-                     f"'python -m one_shot_node_model.instance {folder}'")
+                     f"'python -m local_optimizers.node_model.instance {folder}'")
   return json.loads(path.read_text())
 
 
@@ -108,7 +108,7 @@ def write_instance(folder: str | Path, nodes: dict | None = None) -> Path:
     (folder / name).write_text(json.dumps(contents[name], indent=1) + "\n")
   files = {name: _sha256(folder / name) for name in (*PAYLOAD_FILES, "nodes.json")}
   (folder / "metadata.json").write_text(json.dumps(
-    {"schema_version": 1, "suite": "one-shot-node-model", "files": files}, indent=1) + "\n")
+    {"schema_version": 1, "suite": "node-model", "files": files}, indent=1) + "\n")
   return folder
 
 

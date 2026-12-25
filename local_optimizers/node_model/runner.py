@@ -1,6 +1,6 @@
-"""One-shot auction with the nanoFaaS node model: run, check with the simulator, report.
+"""An algorithm of the project with the nanoFaaS node model: run, check with the simulator, report.
 
-  python -m one_shot_node_model.runner -c one_shot_node_model/example/config.json
+  python -m local_optimizers.node_model.runner -c local_optimizers/node_model/example/config.json
 """
 from __future__ import annotations
 
@@ -10,39 +10,31 @@ import shutil
 from pathlib import Path
 
 import decentralized_auction
-from one_shot_node_model.instance import SETTINGS, load_nodes
-from one_shot_node_model.node_plan import node_plan
-from one_shot_node_model.rules import Call, NodeModelRules
-from utils import run_frame, step_time
+import decentralized_greedy_rr
+from local_optimizers.node_model.instance import SETTINGS, load_nodes
+from local_optimizers.node_model.node_plan import node_plan
+from local_optimizers.node_model.optimizer import Call, NodeModel
 from utils.common import load_configuration
 
-# The final checks of the frame use the linear capacity: `node-plan` checks its own.
-OUTPUTS = {
-  "LSP": run_frame.Output(plot_filename="sp.png", check=False),
-  "LSPc": run_frame.Output(check=False),
-}
+ALGORITHMS = {"one-shot": decentralized_auction.run, "greedy-rr": decentralized_greedy_rr.run}
 
 
-def run(config: dict, parallelism: int, log_on_file: bool = False, disable_plotting: bool = False) -> str:
+def run(
+    config: dict, parallelism: int, log_on_file: bool = False, disable_plotting: bool = False,
+    *, algorithm=decentralized_auction.run,
+  ) -> str:
   """Same arguments and files as the other methods, and ``node_model.json``. The nodes answer
   one after the other: ``parallelism`` is not used."""
   nodes = load_nodes(config["limits"].get("path", ""))
   command = config.get("solver_options", {}).get("node_model", {}).get("command", "nanofaas-sim")
-  call, steps = node_plan(command, nodes), []
-
-  def solve_step(ctx, t, data):
-    rules = NodeModelRules(list(nodes["functions"]), call)
-    result = decentralized_auction._solve_step(ctx, t, data, rules=rules.table(), refinement=None)
-    with step_time.untimed():
-      steps.append({"step": t, "rounds": rules.rounds,
-                    **report(nodes, rules.terms, result.solutions["LSPc"], call)})
-    return result
-
-  folder = run_frame.run(
-    config, parallelism, log_on_file=log_on_file, disable_plotting=disable_plotting,
-    method="One-shot-node-model", outputs=OUTPUTS, solve_step=solve_step,
-  )
+  call = node_plan(command, nodes)
+  local_optimizer = NodeModel(list(nodes["functions"]), call)
+  folder = algorithm(config, parallelism, log_on_file, disable_plotting, local_optimizer=local_optimizer)
   shutil.copy2(Path(config["limits"]["path"]) / "nodes.json", folder)
+  steps = [
+    {"step": t, "rounds": step["rounds"], **report(nodes, step["terms"], step["best"], call)}
+    for t, step in enumerate(local_optimizer.steps)
+  ]
   (Path(folder) / "node_model.json").write_text(json.dumps(steps, indent=1) + "\n")
   return folder
 
@@ -116,6 +108,8 @@ def value(nodes: dict, terms: list[dict], solution: dict, checked: list[dict], k
 if __name__ == "__main__":
   parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   parser.add_argument("-c", "--config", required=True)
+  parser.add_argument("--algorithm", choices=ALGORITHMS, default="one-shot")
   parser.add_argument("--disable_plotting", action="store_true")
   args = parser.parse_args()
-  run(load_configuration(args.config), 0, disable_plotting=args.disable_plotting)
+  run(load_configuration(args.config), 0, disable_plotting=args.disable_plotting,
+      algorithm=ALGORITHMS[args.algorithm])

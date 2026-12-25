@@ -1,14 +1,10 @@
 from run_faasmacro import (
   parallel_solver_run,
   compute_centralized_objective,
-  compute_social_welfare,
-  cache_fixed_welfare,
-  combine_solutions,
-  solve_subproblem
 )
 from run_faasmadea import (
   check_stopping_criteria,
-  compute_residual_capacity,
+  compute_residual_capacity,  # noqa: F401 (re-exported: hierarchical_auction.runner)
   define_bids,  # noqa: F401 (default rules, resolved at call time)
   evaluate_bids,  # noqa: F401 (default rules, resolved at call time)
   neigh_dict_to_matrix,  # noqa: F401 (re-exported: hierarchical_auction.runner)
@@ -18,7 +14,9 @@ from run_faasmadea import (
   start_additional_replicas,  # noqa: F401 (default rules, resolved at call time)
 )
 from utils.common import load_configuration
-from models.sp import LSP_detailed, LSP, LSPr_x
+from local_optimizers import LocalOptimizer
+from local_optimizers.linear import Linear
+from models.sp import LSP_detailed, LSP
 
 from collections import deque
 from functools import partial
@@ -32,9 +30,6 @@ from utils import communication, run_frame, run_log, step_time
 from utils.selective_memory import SelectiveMemory
 
 log = run_log.logger(__name__)
-
-# what a node decides on its own, besides RULE_NAMES: ``one_shot_node_model`` replaces these too
-LOCAL_RULES = ("solve_subproblem", "compute_residual_capacity", "compute_social_welfare", "combine_solutions")
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -76,55 +71,52 @@ def run(
     disable_plotting: bool = False,
     *, refine_welfare: bool = False, rules: dict | None = None,
     detailed_init: bool = False, selective_memory: bool = False,
+    local_optimizer: LocalOptimizer | None = None,
   ):
+  # how each node decides (local_optimizers): by default the linear problems, with these options
+  if local_optimizer is not None and (refine_welfare or rules is not None or detailed_init or selective_memory):
+    raise ValueError("local_optimizer excludes refine_welfare, rules, detailed_init and selective_memory")
   # local rules (define_bids, evaluate_bids, start_additional_replicas): MADEA's by default
   if config.get('communication_metrics', False) and (refine_welfare or rules is not None):
     raise ValueError('communication metrics unsupported for refinement or custom rules')
   rules = rules if rules is not None else {name: globals()[name] for name in RULE_NAMES}
   if selective_memory:
     detailed_init = True
-  method = "MADEA-one-shot-selective" if selective_memory else "MADEA-one-shot-detailed"
-  if detailed_init:
+  method = "One-shot-PG" if refine_welfare else "FaaS-MADeA(1s)"
+  if detailed_init or local_optimizer is not None:
     if "opt_solution_folder" in config:
-      raise ValueError("LSP_detailed initialization does not support opt_solution_folder")
-    config = {**config, "algorithm": method, "local_reference": "LSP_detailed"}
+      raise ValueError("this local optimizer does not support opt_solution_folder")
+    variant = "selective" if selective_memory else "detailed" if detailed_init else local_optimizer.name
+    method = f"MADEA-one-shot-{variant}"
+    config = {**config, "algorithm": method,
+              "local_reference": "LSP_detailed" if detailed_init else local_optimizer.name}
   if selective_memory:
     config = {**config, "memory_requests": "selective"}
   refinement = []  # refinement.csv rows of the whole run (PG)
   folder = run_frame.run(
     config, parallelism, log_on_file=log_on_file, disable_plotting=disable_plotting,
-    method=method if detailed_init else "One-shot-PG" if refine_welfare else "FaaS-MADeA(1s)", outputs=run_frame.LSP_OUTPUTS,
-    solve_step=partial(_solve_step, rules=rules, detailed_init=detailed_init, selective_memory=selective_memory, refinement=refinement if refine_welfare else None),
+    method=method, outputs=run_frame.LSP_OUTPUTS,
+    solve_step=partial(_solve_step, rules=rules, detailed_init=detailed_init, selective_memory=selective_memory,
+                       refinement=refinement if refine_welfare else None, local_optimizer=local_optimizer),
   )
   if refine_welfare:
     pd.DataFrame(refinement).to_csv(os.path.join(folder, "refinement.csv"), index=False)
   return folder
 
 
-def _solve_step(ctx, t: int, data: dict, *, rules: dict, refinement, detailed_init=False, selective_memory=False) -> run_frame.StepResult:
+def _solve_step(ctx, t: int, data: dict, *, rules: dict, refinement, detailed_init=False, selective_memory=False,
+                local_optimizer: LocalOptimizer | None = None) -> run_frame.StepResult:
   """One-shot auction rounds (a fixed reference is not used); with ``refinement``
   (PG) the bounded potential-game refinement of the centralized incumbent."""
-  rules = {**{name: globals()[name] for name in LOCAL_RULES}, **rules}
   Nn, Nf, tolerance = ctx.Nn, ctx.Nf, ctx.tolerance
   memory_selector = SelectiveMemory() if selective_memory else None
   auction_options = ctx.solver_options["auction"]
-  loadt = data[None]["incoming_load"]
   started_at = step_time.now()
   # -- solve subproblem
-  sp = LSP_detailed() if detailed_init else LSP()
-  spr = LSPr_x()
-  sp_data = deepcopy(data)
-  (
-    sp_data, sp_x, _, _, sp_omega, sp_r, sp_rho, sp_U, obj, tc, sp_runtime
-  ) = rules["solve_subproblem"](
-    sp_data, ctx.agents, sp, ctx.solver_name, ctx.general_options, ctx.parallelism
-  )
-  welfare = cache_fixed_welfare(lambda y, omega: rules["compute_social_welfare"](
-    spr, sp_data, ctx.agents, ctx.solver_name, ctx.general_options,
-    y, omega, ctx.parallelism, sp_x,
-  ))
-  with step_time.untimed():
-    log.debug("    sp: DONE  (%s; obj = %s; runtime = %s)", tc["tot"], obj["tot"], sp_runtime["tot"])
+  if local_optimizer is None:
+    local_optimizer = Linear(LSP_detailed if detailed_init else LSP, rules["start_additional_replicas"])
+  sp_x, sp_omega, sp_r, sp_rho = local_optimizer.plan(ctx, data)
+  sp_data = local_optimizer.data
   # define target operating point and initial prices
   u0 = np.ones((Nn,Nf)) * 0.9
   p = np.zeros((Nn,Nf))
@@ -150,9 +142,7 @@ def _solve_step(ctx, t: int, data: dict, *, rules: dict, refinement, detailed_in
       log.info("    it = %s", it)
     # compute residual computational capacity
     s = step_time.now()
-    capacity, blackboard, ell = rules["compute_residual_capacity"](
-      sp_x, y, sp_r, sp_data
-    )
+    capacity, blackboard, ell = local_optimizer.capacity(sp_x, y, sp_r)
     e = step_time.now()
     with step_time.untimed():
       if log.isEnabledFor(logging.DEBUG):
@@ -187,9 +177,10 @@ def _solve_step(ctx, t: int, data: dict, *, rules: dict, refinement, detailed_in
     if len(bids) > 0:
       communication.requests('capacity_request', bids)
       s = step_time.now()
+      offers, available = local_optimizer.accept(bids, blackboard, y, first="b")
       auction_y, p, _, _ = rules["evaluate_bids"](
-        bids,
-        blackboard,
+        offers,
+        available,
         data,
         previous_y = y,
         ell = ell,
@@ -213,14 +204,8 @@ def _solve_step(ctx, t: int, data: dict, *, rules: dict, refinement, detailed_in
           if rmp_omega[n,f] > 0:
             fairness[n,f] += 1
       # -- solve "restricted problem"
-      spr_sol, spr_obj, spr_tc, spr_runtime = welfare(y, rmp_omega)
-      with step_time.untimed():
-        log.debug(
-          "        solve 'restricted problem': DONE (%s; obj: %s; runtime = %s)",
-          spr_tc, spr_obj, spr_runtime,
-        )
+      sp_r, sp_rho, spr_obj = local_optimizer.settle(sp_x, y)
       # -- update solution
-      _, _, _, _, sp_r, sp_rho = spr_sol # x, y, z, omega, r, rho
       for i in range(Nn):
         for f in range(Nf):
           omega[i,f] = sp_omega[i,f] - rmp_omega[i,f]
@@ -240,9 +225,7 @@ def _solve_step(ctx, t: int, data: dict, *, rules: dict, refinement, detailed_in
       # tentatively start additional replicas
       communication.requests('memory_request', memory_bids)
       s = step_time.now()
-      a, sp_rho = rules["start_additional_replicas"](
-        memory_bids, sp_r, sp_data, sp_rho
-      )
+      a, sp_rho = local_optimizer.grow(memory_bids, sp_r, sp_rho)
       sp_r += a
       e = step_time.now()
       with step_time.untimed():
@@ -253,11 +236,7 @@ def _solve_step(ctx, t: int, data: dict, *, rules: dict, refinement, detailed_in
           )
     with step_time.untimed():
       # merge solutions and compute the centralized objective value
-      csol = rules["combine_solutions"](
-        Nn, Nf, sp_data, loadt,
-        sp_x, sp_r, sp_rho,
-        None, y, None, None, None, None
-      )
+      csol = local_optimizer.solution(sp_x, y, sp_r, sp_rho)
       cobj = compute_centralized_objective(
         sp_data, csol["sp"]["x"], csol["sp"]["y"], csol["sp"]["z"]
       )

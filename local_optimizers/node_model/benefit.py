@@ -1,7 +1,8 @@
-"""Value of the plans with and without neighbours, and of the plans of
-``MADEA-one-shot-detailed``, all measured by the simulator of the node.
+"""Value of the plans with and without neighbours, and of the plans of the same algorithm with
+its linear local optimizer, all measured by the simulator of the node.
 
-  python -m one_shot_node_model.benefit --command /path/to/nanofaas-sim [--cases 20] [--jobs 5]
+  python -m local_optimizers.node_model.benefit --command /path/to/nanofaas-sim \\
+    [--algorithm one-shot] [--cases 20] [--jobs 5]
 
 ``seconds`` is the time of the auction if the nodes worked in parallel: measure it with ``--jobs 1``.
 
@@ -26,12 +27,13 @@ import numpy as np
 import pandas as pd
 
 import decentralized_auction
-from one_shot_node_model import runner
-from one_shot_node_model.instance import load_nodes, write_instance
+import decentralized_greedy_rr
+from local_optimizers.node_model import runner
+from local_optimizers.node_model.instance import load_nodes, write_instance
 
 LINKS = [[1, 2], [0, 2], [0, 1, 3, 4], [2, 4], [2, 3]]
 ROWS = [(5, "random"), (10, "random"), (5, "overloaded"), (10, "overloaded")]
-LINEAR = partial(decentralized_auction.run, detailed_init=True)
+LINEAR = {"one-shot": partial(decentralized_auction.run, detailed_init=True), "greedy-rr": decentralized_greedy_rr.run}
 EXAMPLE = Path(__file__).parent / "example" / "config.json"
 
 
@@ -41,7 +43,7 @@ def random_federation(seed: int, count: int, load: str) -> dict:
   functions = {f"f{f:02}": {
     "cost_s": [exp(pick.uniform(log(0.02), log(0.35)))], "handoff_s": 0.0015,
     "shared_core_slowdown": pick.uniform(1.0, 2.5),
-    "memory": {"base_bytes": (base := int(pick.uniform(5e6, 30e6))),
+    "memory": {"base_bytes": int(pick.uniform(5e6, 30e6)),
                "job_bytes": (peak := int(pick.uniform(5e6, 60e6))), "job_peak_bytes": peak},
     "p95_max_s": 1.0, "queued_max": 2.0, "alpha": 1.0, "beta": 0.9, "gamma": 0.1, "lost": 1.0,
   } for f in range(count)}
@@ -135,13 +137,15 @@ def _measured(folder: Path) -> dict:
   }
 
 
-def case(seed: int, count: int, load: str, command: str) -> dict:
+def case(seed: int, count: int, load: str, command: str, algorithm: str) -> dict:
+  node_model = partial(runner.run, algorithm=runner.ALGORITHMS[algorithm])
   nodes = random_federation(seed, count, load)
   separated = {**nodes, "nodes": [{**machine, "neighbours": []} for machine in nodes["nodes"]]}
   with tempfile.TemporaryDirectory() as folder:
     runs = {}
     for name, method, federation in [
-      ("with_neighbours", runner.run, nodes), ("alone", runner.run, separated), ("linear", LINEAR, nodes),
+      ("with_neighbours", node_model, nodes), ("alone", node_model, separated),
+      ("linear", LINEAR[algorithm], nodes),
     ]:
       runs[name] = _run(method, federation, command, Path(folder) / name)
     alone = _measured(runs["alone"])
@@ -153,13 +157,15 @@ def case(seed: int, count: int, load: str, command: str) -> dict:
 if __name__ == "__main__":
   parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   parser.add_argument("--command", default="nanofaas-sim")
+  parser.add_argument("--algorithm", choices=LINEAR, default="one-shot")
   parser.add_argument("--cases", type=int, default=20)
   parser.add_argument("--jobs", type=int, default=5)
   args = parser.parse_args()
   with ProcessPoolExecutor(args.jobs) as pool:
     for count, load in ROWS:
       results = pd.DataFrame(
-        pool.map(case, range(args.cases), repeat(count), repeat(load), repeat(args.command)))
+        pool.map(case, range(args.cases), repeat(count), repeat(load), repeat(args.command),
+                 repeat(args.algorithm)))
       summary = {name: results[name].max() if name.endswith("p95") else results[name].mean() for name in results}
       worse = int((results["value"] < results["alone"] - 1e-9).sum())
       print(f"{count} functions, {load}: " + ", ".join(f"{k} {v:.4f}" for k, v in summary.items())

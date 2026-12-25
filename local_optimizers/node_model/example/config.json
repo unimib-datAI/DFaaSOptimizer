@@ -1,5 +1,5 @@
 {
-  "base_solution_folder": "solutions/one-shot-node-model",
+  "base_solution_folder": "solutions/node-model",
   "seed": 1,
   "verbose": 1,
   "max_steps": 2,
@@ -13,7 +13,7 @@
   "solver_name": "none",
   "limits": {
     "instance_type": "materialized",
-    "path": "one_shot_node_model/example/three_nodes",
+    "path": "local_optimizers/node_model/example/three_nodes",
     "load": {}
   },
   "solver_options": {

@@ -1,6 +1,6 @@
 {
  "schema_version": 1,
- "suite": "one-shot-node-model",
+ "suite": "node-model",
  "files": {
   "base_instance_data.json": "d5f032aee0ee6c7a140e0706ad481712add67756d8aee886318b71423b820c83",
   "load_limits.json": "e866182dc47fe1e55fcb78a2892a40ed4d707aa0ba290fddf6e9f42bcf633231",

@@ -379,12 +379,15 @@ so final results need not match a slower run stopped by its time limit. Existing
 remote runs keep their provisioned code; the optimization takes effect on the
 next campaign provisioning.
 
-### One-shot-node-model: the detailed one-shot auction with a model of the real node
+### Local optimizers: how each node decides, apart from the algorithm
 
-`MADEA-one-shot-detailed` in which each node plans one container per function (concurrency,
-CPU quota, memory) with the nanoFaaS performance model instead of a linear capacity. It needs
-instances with real nodes and is not in the method registry: see
-[`one_shot_node_model/README.md`](one_shot_node_model/README.md).
+The one-shot auction and Greedy-RR take a `local_optimizer` ([`local_optimizers`](local_optimizers/__init__.py)):
+an object that answers for the nodes (what they keep, what more they can serve, what they accept, when they grow).
+Without it they use `Linear`, the local problems they always had, with the same results.
+
+`NodeModel` plans one container per function (concurrency, CPU quota, memory) with the nanoFaaS performance
+model instead of a linear capacity. It needs instances with real nodes and its methods are not in the registry:
+see [`local_optimizers/node_model/README.md`](local_optimizers/node_model/README.md).
 
 ### MADEA-PG: auction initialization and welfare refinement
 

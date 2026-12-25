@@ -4,14 +4,18 @@ No prices or bids: capacity requests carry (i,j,f,quantity), memory requests
 only (i,j,f). A receiver never reads the sender's utility coefficients.
 """
 from collections import Counter, defaultdict
+from functools import partial
 
 import numpy as np
+import pandas as pd
 import pyomo.environ as pyo
 
+from local_optimizers import LocalOptimizer
+from local_optimizers.linear import Linear
 from models.model import PYO_VAR_TYPE
 from models.sp import LSP_detailed
-from run_faasmacro import parallel_solver_run, solve_subproblem
-from run_faasmadea import compute_residual_capacity, next_replica_batch
+from run_faasmacro import compute_centralized_objective, parallel_solver_run
+from run_faasmadea import next_replica_batch
 from utils import communication, run_frame, step_time
 
 
@@ -93,21 +97,33 @@ def allocate_memory(requests, r, rho, senders, data):
   return extra, left
 
 
+def _add_replicas(requests, r, data, rho):
+  """``allocate_memory`` as the growth rule of ``Linear``: the loop already dropped the senders."""
+  return allocate_memory(requests.itertuples(index=False), r, rho, np.zeros(r.shape, dtype=bool), data)
+
+
 @parallel_solver_run
-def run(config, parallelism, log_on_file=False, disable_plotting=False):
+def run(config, parallelism, log_on_file=False, disable_plotting=False,
+        *, local_optimizer: LocalOptimizer | None = None):
   if 'opt_solution_folder' in config:
     raise ValueError('Greedy-RR does not support opt_solution_folder')
   if PYO_VAR_TYPE is not pyo.NonNegativeIntegers:
     raise ValueError('Greedy-RR requires integer request flows')
-  config = {**config, 'algorithm': 'Greedy-RR', 'local_reference': 'LSP_detailed'}
+  # how each node decides (local_optimizers): by default the linear problems
+  method, reference = 'Greedy-RR', 'LSP_detailed'
+  if local_optimizer is not None:
+    method, reference = f'Greedy-RR-{local_optimizer.name}', local_optimizer.name
+  config = {**config, 'algorithm': method, 'local_reference': reference}
   return run_frame.run(config, parallelism, log_on_file=log_on_file,
-    disable_plotting=disable_plotting, method='Greedy-RR',
-    outputs=run_frame.LSP_OUTPUTS, solve_step=_solve_step)
+    disable_plotting=disable_plotting, method=method,
+    outputs=run_frame.LSP_OUTPUTS, solve_step=partial(_solve_step, local_optimizer=local_optimizer))
 
 
-def _solve_step(ctx, t, data):
-  sp_data, x, _, _, _, r, rho, *_ = solve_subproblem(
-    data, ctx.agents, LSP_detailed(), ctx.solver_name, ctx.general_options, ctx.parallelism)
+def _solve_step(ctx, t, data, *, local_optimizer: LocalOptimizer | None = None):
+  if local_optimizer is None:
+    local_optimizer = Linear(LSP_detailed, _add_replicas)
+  x, _, r, rho = local_optimizer.plan(ctx, data)
+  sp_data = local_optimizer.data
   values = sp_data[None]
   load = np.array([[values['incoming_load'][i+1, f+1] for f in range(ctx.Nf)]
                    for i in range(ctx.Nn)], dtype=float)
@@ -125,14 +141,15 @@ def _solve_step(ctx, t, data):
     rounds = it + 1
     communication.begin_round(it)
     communication.announce(ctx.neighborhood, ctx.Nf)
-    _, capacity, _ = compute_residual_capacity(x, y, r, sp_data)
+    _, capacity, _ = local_optimizer.capacity(x, y, r)
     capacity = np.floor(capacity)
     capacity[senders] = 0
     requests = request_capacity(remaining, capacity, ctx.neighborhood, sp_data)
     communication.requests('capacity_request', requests)
     accepted = accept_requests(requests, capacity, cursors)
     communication.capacity_replies(requests)
-    for i, j, f, quantity in accepted:
+    accepted, _ = local_optimizer.accept(pd.DataFrame(accepted, columns=['i', 'j', 'f', 'd']), capacity, y)
+    for i, j, f, quantity in accepted.itertuples(index=False):
       y[i, j, f] += quantity
       remaining[i, f] -= quantity
     if not (remaining > ctx.tolerance).any():
@@ -145,14 +162,16 @@ def _solve_step(ctx, t, data):
       break  # no unused replicas when there is no next service round
     requests = request_memory(remaining, rho, ctx.neighborhood)
     communication.requests('memory_request', requests)
-    extra, rho = allocate_memory(requests, r, rho, senders, sp_data)
+    confirmed = [(i, j, f) for i, j, f in requests if not senders[j, f]]
+    extra, rho = local_optimizer.grow(pd.DataFrame(confirmed, columns=['i', 'j', 'f']), r, rho)
     r += extra
-    if not accepted and not extra.any():
+    if not accepted['d'].any() and not extra.any():
       reason = 'no feasible capacity or replica addition'
       break
-  central, objective = run_frame.snapshot(
-    sp_data, ctx.Nn, ctx.Nf, sp_data, values['incoming_load'], x, r, rho,
-    None, y, None, None, None, None)
+  with step_time.untimed():
+    central = local_optimizer.solution(x, y, r, rho)
+    solution = central['sp']
+    objective = compute_centralized_objective(sp_data, solution['x'], solution['y'], solution['z'])
   return run_frame.StepResult(
     solutions={'LSP': central['sp'], 'LSPc': central['sp']}, objective=objective,
     termination=(f'{reason} (it: {max(0, rounds-1)}; obj. deviation: None; best it: {max(0, rounds-1)}; '

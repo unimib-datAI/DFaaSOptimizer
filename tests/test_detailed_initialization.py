@@ -15,6 +15,7 @@ import run_faasmadea
 import decentralized_auction
 import decentralized_potentialgame
 import decentralized_greedy_rr
+from local_optimizers import linear
 from experiments.harmonization.capture_baseline import config_for, DATA
 from postprocessing import load_solution
 from remote_experiments.instances import load_materialized_instance
@@ -46,7 +47,8 @@ def test_detailed_variants_keep_feasible_artifacts_and_local_reference(name, mod
   config['max_iterations'] = 3
   original = deepcopy(config)
   initial = []
-  solve = module.solve_subproblem
+  owner = module if hasattr(module, 'solve_subproblem') else linear
+  solve = owner.solve_subproblem
 
   def record(data, agents, model, *args, **kwargs):
     result = solve(data, agents, model, *args, **kwargs)
@@ -55,7 +57,7 @@ def test_detailed_variants_keep_feasible_artifacts_and_local_reference(name, mod
     assert model.name != 'LSP'
     return result
 
-  monkeypatch.setattr(module, 'solve_subproblem', record)
+  monkeypatch.setattr(owner, 'solve_subproblem', record)
   folder = Path(runner(name)(config, workers, log_on_file=True, disable_plotting=True))
   assert config == original
   saved = json.loads((folder/'config.json').read_text())

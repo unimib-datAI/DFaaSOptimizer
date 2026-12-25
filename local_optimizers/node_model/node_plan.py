@@ -1,15 +1,15 @@
 """Questions to one node: ``nanofaas-sim node-plan``, one process per question.
 
 The command remembers nothing, so the state of the node goes with every question. It
-answers about one node only: no part of the auction decides looking at all of them.
+answers about one node only: no part of an algorithm decides looking at all of them.
 """
 from __future__ import annotations
 
 import json
 import subprocess
 
-from one_shot_node_model.instance import SETTINGS
-from one_shot_node_model.rules import Call
+from local_optimizers.node_model.instance import SETTINGS
+from local_optimizers.node_model.optimizer import Call
 
 
 def node_plan(command: str, nodes: dict) -> Call:
