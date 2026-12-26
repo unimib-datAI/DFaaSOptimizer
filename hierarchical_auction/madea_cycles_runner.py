@@ -15,21 +15,17 @@ from hierarchical_auction.engine import HierarchicalAuctionEngine
 from hierarchical_auction.madea_runner import (
   build_auction_options, parse_arguments,
 )
+from local_optimizers import LocalOptimizer
+from local_optimizers.linear import Linear
 from models.sp import LSP, LSP_detailed, LSPr_x
-from run_faasmacro import (
-  parallel_solver_run,
-  combine_solutions,
-  compute_centralized_objective,
-  compute_social_welfare,
-  solve_subproblem,
-)
+from run_faasmacro import parallel_solver_run, compute_centralized_objective
 
 from run_faasmadea import (
   MadeaState,
   run_madea_cycle,
   compute_offloaded_demand,
   check_ls_pr_feasibility_from_fixed_y,
-  compute_residual_capacity,
+  start_additional_replicas,
 )
 from utils.common import load_configuration
 from utils import run_frame, run_log, step_time
@@ -42,13 +38,13 @@ def run(
     parallelism: int = -1,
     log_on_file: bool = False,
     disable_plotting: bool = False,
-    *, detailed_init: bool = False,
+    *, detailed_init: bool = False, local_optimizer: LocalOptimizer | None = None,
   ) -> str:
   return _run(
     config, parallelism, log_on_file, disable_plotting,
     engine_class=HierarchicalAuctionEngine,
     result_name="hierarchical-madea-cycles-detailed" if detailed_init else "HierarchicalMADeACycles",
-    detailed_init=detailed_init,
+    name="hierarchical-madea-cycles", detailed_init=detailed_init, local_optimizer=local_optimizer,
   )
 
 
@@ -66,12 +62,21 @@ def _run(
     result_name: str,
     refine_welfare: bool = False,
     detailed_init: bool = False,
+    local_optimizer: LocalOptimizer | None = None,
+    name: str = "",
   ) -> str:
-  """Shared cycle orchestration; variants select an engine and output column."""
-  if detailed_init:
+  """Shared cycle orchestration; variants select an engine and output column, and the
+  ``name`` of the results with a ``local_optimizer`` (how each node decides, by default the
+  linear problems with these options)."""
+  if local_optimizer is not None and detailed_init:
+    raise ValueError("local_optimizer excludes detailed_init")
+  if detailed_init or local_optimizer is not None:
     if "opt_solution_folder" in config:
-      raise ValueError("LSP_detailed initialization does not support opt_solution_folder")
-    config = {**config, "algorithm": result_name, "local_reference": "LSP_detailed"}
+      raise ValueError("this local optimizer does not support opt_solution_folder")
+    if local_optimizer is not None:
+      result_name = f"{name}-{local_optimizer.name}"
+    config = {**config, "algorithm": result_name,
+              "local_reference": "LSP_detailed" if detailed_init else local_optimizer.name}
   max_cycles = config.get("max_cycles")
   if max_cycles is not None and (type(max_cycles) is not int or max_cycles < 1):
     raise ValueError("max_cycles must be a positive integer or null")
@@ -83,7 +88,7 @@ def _run(
     config, parallelism, log_on_file=log_on_file, disable_plotting=disable_plotting,
     method=result_name, outputs=OUTPUTS,
     solve_step=partial(_solve_step, engine_class=engine_class, max_cycles=max_cycles,
-                       detailed_init=detailed_init,
+                       detailed_init=detailed_init, local_optimizer=local_optimizer,
                        auction_options=build_auction_options(config),
                        refinement=refinement if refine_welfare else None),
   )
@@ -93,7 +98,8 @@ def _run(
 
 
 def _solve_step(ctx, t: int, data: dict, *, engine_class, max_cycles, auction_options: dict,
-                refinement, detailed_init=False) -> run_frame.StepResult:
+                refinement, detailed_init=False,
+                local_optimizer: LocalOptimizer | None = None) -> run_frame.StepResult:
   Nn, Nf, tolerance = ctx.Nn, ctx.Nf, ctx.tolerance
   time_limit = ctx.time_limit
   with step_time.untimed():
@@ -106,18 +112,10 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, max_cycles, auction_op
   hierarchy_time_limit = time_limit - pg_reserve
   cycle_started_at = step_time.now()
   loadt = data[None]["incoming_load"]
-  sp_data = deepcopy(data)
-  sp = LSP_detailed() if detailed_init else LSP()
-  spr = LSPr_x()
-  (
-    sp_data, sp_x, _, _, sp_omega, sp_r, sp_rho, _, obj, tc, sp_runtime
-  ) = solve_subproblem(
-    sp_data, ctx.agents, sp, ctx.solver_name, ctx.general_options, ctx.parallelism,
-  )
-  with step_time.untimed():
-    if log.isEnabledFor(logging.DEBUG):
-      log.debug("    sp: DONE (%s; obj = %s; x = %s; runtime = %s)",
-                tc["tot"], obj["tot"], sp_x.tolist(), sp_runtime["tot"])
+  if local_optimizer is None:
+    local_optimizer = Linear(LSP_detailed if detailed_init else LSP, start_additional_replicas, LSPr_x)
+  sp_x, sp_omega, sp_r, sp_rho = local_optimizer.plan(ctx, data)
+  sp_data = local_optimizer.data
   state = MadeaState(
     y=np.zeros((Nn, Nn, Nf)), omega=deepcopy(sp_omega),
     p=np.zeros((Nn, Nf)), fairness=np.zeros((Nn, Nf)),
@@ -129,6 +127,7 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, max_cycles, auction_op
     service_quantum=np.ones(Nf),
     max_depth=ctx.config.get("max_hierarchy_depth", 3),
     auction_options=auction_options,
+    local_optimizer=local_optimizer,
   )
   previous_cycle_progress = None
   completed_cycles = 0
@@ -139,10 +138,8 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, max_cycles, auction_op
       with step_time.untimed():
         # The initial local solve may exhaust the budget before the first auction.
         if state.best_centralized_solution is None:
-          state.best_centralized_solution = combine_solutions(
-            Nn, Nf, sp_data, loadt, sp_x, state.sp_r, state.sp_rho,
-            None, state.y, None, None, None, None,
-          )
+          state.best_centralized_solution = local_optimizer.solution(
+            sp_x, state.y, state.sp_r, state.sp_rho)
       break
     if max_cycles is not None and completed_cycles >= max_cycles:
       reason = f"max cycles reached: {completed_cycles} >= {max_cycles}"
@@ -153,6 +150,7 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, max_cycles, auction_op
       config=ctx.config, auction_options=auction_options,
       parallelism=ctx.parallelism,
       started_at=cycle_started_at, auction_time_limit=hierarchy_time_limit,
+      local_optimizer=local_optimizer,
     )
     # Use the actual reason, including its existing priority over other tests.
     reason = state.reason
@@ -173,9 +171,7 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, max_cycles, auction_op
     previous_cycle_progress = progress
 
     s = step_time.now()
-    _, residual_capacity, _ = compute_residual_capacity(
-      sp_x, state.y, state.sp_r, sp_data,
-    )
+    _, residual_capacity, _ = local_optimizer.capacity(sp_x, state.y, state.sp_r)
     result = engine.run_higher_levels(
       y=state.y,
       omega=state.omega,
@@ -196,23 +192,13 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, max_cycles, auction_op
         bad_nodes = check_ls_pr_feasibility_from_fixed_y(sp_data, state.y)
         if bad_nodes:
           raise RuntimeError(f"LSPr infeasible from fixed y assignments: {bad_nodes}")
-      spr_sol, spr_obj, spr_tc, spr_runtime = compute_social_welfare(
-        spr, sp_data, ctx.agents, ctx.solver_name, ctx.general_options,
-        state.y, rmp_omega, ctx.parallelism, sp_x,
-      )
-      _, _, _, _, state.sp_r, state.sp_rho = spr_sol
+      sp_x, state.sp_r, state.sp_rho, _ = local_optimizer.settle(sp_x, state.y)
       state.fairness += (rmp_omega > 0).astype(state.fairness.dtype)
-      with step_time.untimed():
-        log.debug("        solve 'restricted problem': DONE (%s; obj: %s; runtime = %s)",
-                  spr_tc, spr_obj, spr_runtime)
     state.omega = sp_omega - rmp_omega
     state.omega[np.abs(state.omega) < tolerance] = 0.0
     with step_time.untimed():
       # Preserve a better hierarchical incumbent even if the next cycle swaps it.
-      combined = combine_solutions(
-        Nn, Nf, sp_data, loadt, sp_x, state.sp_r, state.sp_rho,
-        None, state.y, None, None, None, None,
-      )
+      combined = local_optimizer.solution(sp_x, state.y, state.sp_r, state.sp_rho)
       cost = compute_centralized_objective(
         sp_data, combined["sp"]["x"], combined["sp"]["y"], combined["sp"]["z"],
       )
@@ -227,6 +213,7 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, max_cycles, auction_op
     from madea_pg import refine_solution
     state.best_centralized_solution, refined = refine_solution(
       sp_data, state.best_centralized_solution, ctx.config, time_limit - step_time.current_modelled(),
+      local_optimizer=local_optimizer, last=(sp_x, state.y, state.sp_r),
     )
     refinement.append({"time": t, **refined})
   state.total_runtime = step_time.current_modelled()

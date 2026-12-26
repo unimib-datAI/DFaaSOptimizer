@@ -1,0 +1,28 @@
+{
+  "base_solution_folder": "solutions/node-model",
+  "seed": 1,
+  "verbose": 1,
+  "max_steps": 2,
+  "min_run_time": 0,
+  "max_run_time": 2,
+  "run_time_step": 1,
+  "checkpoint_interval": 1,
+  "plot_interval": 100,
+  "max_iterations": 100,
+  "patience": 10,
+  "solver_name": "none",
+  "limits": {
+    "instance_type": "materialized",
+    "path": "local_optimizers/node_model/example/three_nodes",
+    "load": {}
+  },
+  "solver_options": {
+    "general": {"use_dp": true},
+    "auction": {"epsilon": 0.01, "eta": 0.0, "zeta": 0.0, "latency_weight": 0.0, "fairness_weight": 0.0, "unit_bids": false},
+    "gcaa": {"unit_bids": true, "epsilon": 0.01, "latency_weight": 0.0, "fairness_weight": 0.0},
+    "diffusion": {"latency_weight": 0.0, "fairness_weight": 0.0},
+    "coordinator": {"sorting_rule": "beta"},
+    "powerd": {"d": 2, "latency_weight": 0.0, "fairness_weight": 0.0},
+    "node_model": {"command": "nanofaas-sim"}
+  }
+}

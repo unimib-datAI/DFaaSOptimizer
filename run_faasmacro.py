@@ -9,6 +9,7 @@ from utils.centralized import (
 )
 from utils.faasmacro import (
   compute_centralized_objective, 
+  local_objective,
   relative_objective_gap
 )
 from utils.common import load_configuration
@@ -25,7 +26,8 @@ from models.sp import (
   LSPr_v0,
   LSP_fixedr_v0 
 )
-from heuristic_coordinator import GreedyCoordinator
+from heuristic_coordinator import GreedyCoordinator, assign_with_answers
+from local_optimizers import LocalOptimizer, named
 from utils import run_frame, run_log, step_time
 
 import multiprocessing as mpp
@@ -547,6 +549,28 @@ def prepare_master_data(base_instance_data: dict, sp_solution: Tuple) -> dict:
   return rmp_data
 
 
+def solve_coordinator(
+    rmp1: RMPAbstractModel, solver_name: str, solver_options: dict, instance: dict
+  ) -> dict:
+  """The MILP, or the greedy coordinator with a ``sorting_rule``."""
+  rmp_data = {None: instance[None]}
+  if "sorting_rule" not in solver_options:
+    rmp_instance = rmp1.generate_instance(rmp_data)
+    return rmp1.solve(rmp_instance, solver_options, solver_name)
+  reduced_solver_options = deepcopy(solver_options)
+  GC = GreedyCoordinator()
+  rmp_solution = GC.solve(instance, reduced_solver_options)
+  _ = reduced_solver_options.pop("sorting_rule")
+  # check if the greedy solution should be provided as starting point to the 
+  # model
+  if not reduced_solver_options.pop("heuristic_only", True):
+    rmp_instance = rmp1.generate_instance(rmp_data)
+    rmp_solution = rmp1.solve(
+      rmp_instance, reduced_solver_options, solver_name, rmp_solution
+    )
+  return rmp_solution
+
+
 def solve_master_problem(
     base_instance_data: dict, 
     rmp1: RMPAbstractModel, 
@@ -557,23 +581,9 @@ def solve_master_problem(
   # prepare data
   rmp_data = prepare_master_data(base_instance_data, sp_solution)
   # solve
-  rmp_solution = {}
-  if "sorting_rule" not in solver_options:
-    rmp_instance = rmp1.generate_instance(rmp_data)
-    rmp_solution = rmp1.solve(rmp_instance, solver_options, solver_name)
-  else:
-    reduced_solver_options = deepcopy(solver_options)
-    GC = GreedyCoordinator()
-    rmp_instance = {**rmp_data, "sp_rho": sp_solution[-1]}
-    rmp_solution = GC.solve(rmp_instance, reduced_solver_options)
-    _ = reduced_solver_options.pop("sorting_rule")
-    # check if the greedy solution should be provided as starting point to the 
-    # model
-    if not reduced_solver_options.pop("heuristic_only", True):
-      rmp_instance = rmp1.generate_instance(rmp_data)
-      rmp_solution = rmp1.solve(
-        rmp_instance, reduced_solver_options, solver_name, rmp_solution
-      )
+  rmp_solution = solve_coordinator(
+    rmp1, solver_name, solver_options, {**rmp_data, "sp_rho": sp_solution[-1]}
+  )
   tc = rmp_solution["termination_condition"]
   runtime = rmp_solution["runtime"]
   # extract solution
@@ -743,8 +753,20 @@ def run(
     parallelism: int,
     log_on_file: bool = False, 
     disable_plotting: bool = False,
-    v0: bool = False
+    v0: bool = False,
+    *,
+    local_optimizer: LocalOptimizer | None = None,
   ):
+  if local_optimizer is not None:
+    if v0:
+      raise ValueError("local_optimizer excludes v0")
+    method, config = named("FaaS-MACrO", config, local_optimizer)
+    return run_frame.run(
+      config, parallelism, log_on_file=log_on_file, disable_plotting=disable_plotting,
+      method=method, outputs=run_frame.LSP_OUTPUTS,
+      solve_step=partial(_step_with_answers, run_state={"pi": None, "detailed_pi": None},
+                         local_optimizer=local_optimizer),
+    )
   # across steps: prices to restart from (start_from_last_pi), the LRMP objective at the
   # last iteration (rmp.png) and the run context for that plot
   run_state = {"pi": None, "detailed_pi": None, "rmp_objectives": [], "ctx": None}
@@ -1041,6 +1063,80 @@ def _solve_step(ctx, t: int, data: dict, *, v0: bool, run_state: dict) -> run_fr
       f"(it: {it}; obj. deviation: {odev}; best it: {best_it_so_far}; "
       f"best centralized it: {best_centralized_it}; "
       f"total runtime: {total_runtime})"
+    ),
+    data=sp_data,
+  )
+
+
+def _step_with_answers(ctx, t: int, data: dict, *, run_state: dict, local_optimizer: LocalOptimizer) -> run_frame.StepResult:
+  """``_solve_step`` with a ``local_optimizer``: the coordinator, greedy or MILP, knows what the nodes
+  announce, and they have the last word. At each iteration the nodes plan again with the new prices, as if nothing had been
+  agreed: only the best iteration counts."""
+  options, tolerance = ctx.solver_options, ctx.config.get("tolerance", 1e-3)
+  solve = partial(
+    solve_coordinator, LRMP(), ctx.solver_name, {**ctx.general_options, **options.get("coordinator", {})})
+
+  def prices():
+    if options.get("use_detailed_pi", False):
+      return detailed_pi
+    return np.tile([pi[f + 1] for f in range(ctx.Nf)], (ctx.Nn, 1))
+
+  x, omega, r, _ = local_optimizer.plan(ctx, data)
+  sp_data = local_optimizer.data
+  pi, detailed_pi = dict.fromkeys(range(1, ctx.Nf + 1), 0.0), np.zeros((ctx.Nn, ctx.Nf))
+  if options.get("start_from_last_pi", False) and run_state["pi"] is not None:
+    pi, detailed_pi = run_state["pi"], run_state["detailed_pi"]
+    x, omega, r, _ = local_optimizer.plan_again(prices())
+  it, psi = 0, 2
+  social_welfare = lower_bound = np.inf
+  pi_queue, dev_queue, sw_queue, odev_queue, current_sw_queue = (deque(maxlen=ctx.patience) for _ in range(5))
+  best, central = run_frame.Incumbent(-np.inf), run_frame.Incumbent(-np.inf)
+  while True:
+    y = assign_with_answers(sp_data, x, omega, r, solve, local_optimizer)
+    sold = y.sum(axis=1)
+    capacity, _, _ = local_optimizer.capacity(x, y, r)
+    room = (capacity - x).sum(axis=0)
+    dev = omega.sum(axis=0) - room
+    dev_queue.append(dev)
+    planned = -local_objective(sp_data, x, omega, prices())
+    lower_bound = min(lower_bound, compute_lower_bound(planned, pi, room, data[None]["incoming_load"], ctx.Nn, omega))
+    kept, replicas, rho, cost = local_optimizer.settle(x, y)
+    social_welfare = min(social_welfare, cost)
+    current_sw_queue.append(social_welfare)
+    odev = relative_objective_gap(cost, planned)
+    odev_queue.append(odev)
+    with step_time.untimed():  # observers: incumbents
+      csol = local_optimizer.solution(kept, y, replicas, rho)
+      cobj = run_frame.score(sp_data, csol)
+    if best.consider(csol, -cost, it):
+      sw_queue.append(social_welfare)
+      run_state.update(pi=pi, detailed_pi=detailed_pi)
+    central.consider(csol, cobj, it)
+    total_runtime = step_time.current_modelled()
+    if (dev < 0).all():
+      why = "dev < 0"
+      break
+    # the bound is an estimate here: when it is reached, the prices do not change any more
+    gap = max(0.0, social_welfare - lower_bound)
+    pi, detailed_pi = update_prices(dev, omega - sold, psi, gap, pi, detailed_pi)
+    pi_queue.append(pi)
+    stop, why, psi = check_stopping_criteria(
+      it, ctx.max_iterations, omega, sold, pi_queue, dev_queue, sw_queue, current_sw_queue, odev_queue,
+      psi, tolerance, total_runtime, ctx.time_limit)
+    if not stop and gap == 0:
+      stop, why = True, "SW reached the bound"
+    if stop:
+      break
+    it += 1
+    x, omega, r, _ = local_optimizer.plan_again(prices())
+  with step_time.untimed():
+    objective = run_frame.score(sp_data, best.solution)
+  return run_frame.StepResult(
+    solutions={"LSP": best.solution["sp"], "LSPc": central.solution["sp"]},
+    objective=objective,
+    termination=(
+      f"{why} (it: {it}; obj. deviation: {odev}; best it: {best.iteration}; "
+      f"best centralized it: {central.iteration}; total runtime: {total_runtime})"
     ),
     data=sp_data,
   )

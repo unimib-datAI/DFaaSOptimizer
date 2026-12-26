@@ -6,6 +6,7 @@ import pyomo.environ as pyo
 import pytest
 
 from decentralized_dual import _capacity_state, run as run_dual
+from local_optimizers.linear import Linear
 
 
 from solver_support import require_gurobi as _require_gurobi
@@ -57,7 +58,8 @@ def _dual_e2e_config(base_solution_folder: Path) -> dict:
 
 
 def test_capacity_state_reflects_newly_started_replicas():
-  sp_data = {
+  nodes = Linear()
+  nodes.data = {
     None: {
       "Nn": {None: 1},
       "Nf": {None: 1},
@@ -69,9 +71,7 @@ def test_capacity_state_reflects_newly_started_replicas():
   y = np.zeros((1, 1, 1))
   sp_r = np.array([[1.0]])
 
-  capacity, residual_capacity, ell, blackboard = _capacity_state(
-    sp_x, y, sp_r, sp_data
-  )
+  capacity, residual_capacity, ell, blackboard = _capacity_state(nodes, sp_x, y, sp_r)
   assert capacity[0, 0] == pytest.approx(2.0)
   assert residual_capacity[0, 0] == pytest.approx(0.5)
   assert ell[0, 0] == pytest.approx(1.5)
@@ -79,9 +79,7 @@ def test_capacity_state_reflects_newly_started_replicas():
 
   sp_r += np.array([[1.0]])
 
-  capacity, residual_capacity, ell, blackboard = _capacity_state(
-    sp_x, y, sp_r, sp_data
-  )
+  capacity, residual_capacity, ell, blackboard = _capacity_state(nodes, sp_x, y, sp_r)
   assert capacity[0, 0] == pytest.approx(4.0)
   assert residual_capacity[0, 0] == pytest.approx(2.5)
   assert ell[0, 0] == pytest.approx(1.5)

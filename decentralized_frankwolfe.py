@@ -27,12 +27,9 @@ result is the stationary point of the penalised problem, not a certified
 optimum of FRALB.
 """
 
-from run_faasmacro import (
-  parallel_solver_run,
-  combine_solutions,
-  compute_social_welfare,
-  solve_subproblem,
-)
+from local_optimizers import LocalOptimizer, named
+from local_optimizers.linear import Linear
+from run_faasmacro import parallel_solver_run
 from run_faasmadea import (
   VAR_TYPE,
   check_ls_pr_feasibility_from_fixed_y,
@@ -234,6 +231,32 @@ def relaxed_flows(
   return q, stats
 
 
+def shared_flows(
+    params: dict,
+    omega: np.ndarray,
+    spare: np.ndarray,
+    gains: np.ndarray,
+    mask: np.ndarray,
+    options: dict,
+  ) -> Tuple[np.ndarray, dict]:
+  """``relaxed_flows`` when each node announces how much more it can serve of each function alone.
+
+  All its functions share that room: a request of f takes ``1 / spare[j, f]`` of it.  The room is
+  measured in requests of the average function, the unit of ``kappa`` here.
+  """
+  open_ = spare > 0
+  room = spare.sum(axis=1) / np.maximum(1, open_.sum(axis=1))
+  share = np.divide(room[:, None], spare, out=np.ones_like(spare), where=open_)
+  one = np.ones(params["Nf"])
+  # Every function starts one request over its (null) capacity, and the room has space for it: the
+  # relaxation then counts each new request in full.
+  return relaxed_flows(
+    {**params, "demand": share, "max_utilization": one, "memory_requirement": one},
+    omega, np.ones_like(spare), np.zeros_like(spare), room + share.sum(axis=1),
+    gains, mask & open_[None, :, :], {**options, "smoothing": 0.0},
+  )
+
+
 @step_time.parallel
 def round_flows(
     q: np.ndarray,
@@ -423,6 +446,7 @@ def frankwolfe_assignments(
     rng: np.random.Generator,
     tolerance: float = 1e-6,
     params: dict = None,
+    local_optimizer: LocalOptimizer | None = None,
   ) -> Tuple[np.ndarray, dict]:
   """One coordination round: relaxed Frank-Wolfe, rounding, repair.
 
@@ -431,7 +455,8 @@ def frankwolfe_assignments(
   (``sp_x`` is the local load each node serves, ``sp_r`` its replicas and
   ``sp_rho`` its free memory); the load already forwarded in previous rounds
   is ``y_prev``.  ``params`` can be passed to avoid rebuilding the dense
-  instance arrays at every round.
+  instance arrays at every round.  With a ``local_optimizer`` the receivers
+  say what is left, and have the last word on the rounded flows.
   """
   if params is None:
     params = fw_parameters(data)
@@ -442,10 +467,14 @@ def frankwolfe_assignments(
     gains, mask = fw_gains_and_mask(
       params, omega, neighborhood, forbidden, latency, fairness, options
     )
-  base_load = sp_x + y_prev.sum(axis=0)
-  q, stats = relaxed_flows(
-    params, omega, base_load, sp_r, sp_rho, gains, mask, options
-  )
+  if local_optimizer is None:
+    base_load = sp_x + y_prev.sum(axis=0)
+    q, stats = relaxed_flows(
+      params, omega, base_load, sp_r, sp_rho, gains, mask, options
+    )
+  else:
+    _, spare, _ = local_optimizer.capacity(sp_x, y_prev, sp_r)
+    q, stats = shared_flows(params, omega, spare, gains, mask, options)
   integer = VAR_TYPE is int
   y_round = round_flows(
     q, rng, options["rounding"], integer, tolerance, limit=omega,
@@ -464,11 +493,21 @@ def frankwolfe_assignments(
     repair_gains = np.broadcast_to(stats["price"][None, :, :], gains.shape)
   else:
     repair_gains = gains
-  y_total, removed = repair_memory(
-    y_prev + y_round, params, repair_gains, sp_x, sp_r, sp_rho, integer, tolerance,
-    protected=y_prev,
-  )
-  y_new = np.maximum(0.0, y_total - y_prev)
+  if local_optimizer is None:
+    y_total, removed = repair_memory(
+      y_prev + y_round, params, repair_gains, sp_x, sp_r, sp_rho, integer, tolerance,
+      protected=y_prev,
+    )
+    y_new = np.maximum(0.0, y_total - y_prev)
+  else:
+    y_new = np.zeros_like(y_round)
+    i, j, f = np.nonzero(y_round)
+    if len(i):
+      with step_time.untimed():
+        requests = pd.DataFrame({"i": i, "j": j, "f": f, "d": y_round[i, j, f], "score": repair_gains[i, j, f]})
+      served, _ = local_optimizer.accept(requests, spare, y_prev, first="score")
+      y_new[i, j, f] = served["d"]
+    removed = int(round(y_round.sum() - y_new.sum()))
   stats["fractional"] = float(q.sum())
   stats["rounded"] = float(y_round.sum())
   stats["removed_by_repair"] = removed
@@ -534,30 +573,30 @@ def run(
     parallelism: int,
     log_on_file: bool = False,
     disable_plotting: bool = False,
+    *,
+    local_optimizer: LocalOptimizer | None = None,
   ) -> str:
   stats = []  # frankwolfe_stats.csv rows of the whole run
+  method, config = named("FaaS-MAFW", config, local_optimizer)
   folder = run_frame.run(
     config, parallelism, log_on_file=log_on_file, disable_plotting=disable_plotting,
-    method="FaaS-MAFW", outputs=run_frame.LSP_OUTPUTS,
+    method=method, outputs=run_frame.LSP_OUTPUTS,
     solve_step=partial(_solve_step, options=frankwolfe_options(config["solver_options"]),
-                       rng=np.random.default_rng(config["seed"]), stats=stats),
+                       rng=np.random.default_rng(config["seed"]), stats=stats,
+                       local_optimizer=local_optimizer),
   )
   pd.DataFrame(stats).to_csv(os.path.join(folder, "frankwolfe_stats.csv"), index=False)
   return folder
 
 
-def _solve_step(ctx, t: int, data: dict, *, options: dict, rng, stats: list) -> run_frame.StepResult:
+def _solve_step(ctx, t: int, data: dict, *, options: dict, rng, stats: list,
+                local_optimizer: LocalOptimizer | None = None) -> run_frame.StepResult:
   Nn, Nf, tolerance = ctx.Nn, ctx.Nf, ctx.tolerance
-  loadt = data[None]["incoming_load"]
   fixed = ctx.reference is not None
-  sp_data = ctx.step_data(data, t)
-  sp = LSP_fixedr() if fixed else LSP()
-  spr = LSPr_fixedr() if fixed else LSPr()
-  (
-    sp_data, sp_x, _, _, sp_omega, sp_r, sp_rho, sp_U, obj, tc, sp_runtime
-  ) = solve_subproblem(
-    sp_data, ctx.agents, sp, ctx.solver_name, ctx.general_options, ctx.parallelism
-  )
+  if local_optimizer is None:
+    local_optimizer = Linear(LSP_fixedr if fixed else LSP, restricted=LSPr_fixedr if fixed else LSPr)
+  sp_x, sp_omega, sp_r, sp_rho = local_optimizer.plan(ctx, ctx.step_data(data, t))
+  sp_data = local_optimizer.data
   it = 0
   stop_searching = False
   why_stop_searching = "max iterations"
@@ -574,10 +613,7 @@ def _solve_step(ctx, t: int, data: dict, *, options: dict, rng, stats: list) -> 
     fw_params = fw_parameters(sp_data)
     # the local solution without any forwarding is a valid fallback: a bad
     # first round can then never make the method worse than no coordination
-    csol = combine_solutions(
-      Nn, Nf, sp_data, loadt, sp_x, sp_r, sp_rho,
-      None, y, None, None, None, None
-    )
+    csol = local_optimizer.solution(sp_x, y, sp_r, sp_rho)
     feas = check_feasibility(
       csol["sp"]["x"], csol["sp"]["y"].sum(axis=1), csol["sp"]["z"],
       csol["sp"]["r"], csol["sp"]["U"], sp_data
@@ -591,7 +627,7 @@ def _solve_step(ctx, t: int, data: dict, *, options: dict, rng, stats: list) -> 
     y_new, fw_stats = frankwolfe_assignments(
       omega, y, sp_x, sp_r, coordination_rho, sp_data, ctx.neighborhood,
       latency, fairness, options, rng, tolerance=tolerance,
-      params=fw_params,
+      params=fw_params, local_optimizer=local_optimizer if local_optimizer.accept_grows else None,
     )
     # every node runs its own share of each iteration in parallel: the
     # phases inside frankwolfe_assignments model it.  Communication is one
@@ -609,18 +645,12 @@ def _solve_step(ctx, t: int, data: dict, *, options: dict, rng, stats: list) -> 
         bad_nodes = check_ls_pr_feasibility_from_fixed_y(sp_data, y)
         if bad_nodes:
           raise RuntimeError(f"LSPr infeasible from fixed y assignments: {bad_nodes}")
-      spr_sol, spr_obj, spr_tc, spr_runtime = compute_social_welfare(
-        spr, sp_data, ctx.agents, ctx.solver_name, ctx.general_options,
-        y, rmp_omega, ctx.parallelism
-      )
-      sp_x, _, _, _, sp_r, sp_rho = spr_sol
+      sp_x, sp_r, sp_rho, spr_obj = local_optimizer.settle(sp_x, y)
       omega = sp_omega - rmp_omega
       omega[np.abs(omega) < tolerance] = 0.0
-    csol, cobj = run_frame.snapshot(
-      sp_data, Nn, Nf, sp_data, loadt, sp_x, sp_r, sp_rho,
-      None, y, None, None, None, None
-    )
     with step_time.untimed():
+      csol = local_optimizer.solution(sp_x, y, sp_r, sp_rho)
+      cobj = run_frame.score(sp_data, csol)
       if spr_obj < best_cost_so_far or it == 0:
         best_cost_so_far = spr_obj
         best_solution_so_far = deepcopy(csol)

@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import networkx as nx
@@ -64,9 +65,9 @@ def test_diffusion_run_uses_fixed_replicas_without_mutating_options(tmp_path, mo
 
   import postprocessing
   import run_centralized_model
-  import run_faasmacro
   import utils.centralized
   import utils.faasmacro
+  from local_optimizers import linear
   monkeypatch.setattr(
     run_centralized_model,
     "init_problem",
@@ -84,7 +85,7 @@ def test_diffusion_run_uses_fixed_replicas_without_mutating_options(tmp_path, mo
     raising=False,
   )
   monkeypatch.setattr(decentralized_diffusion, "LSP", lambda: "LSP")
-  monkeypatch.setattr(decentralized_diffusion, "LSP_fixedr", lambda: "LSP_fixedr", raising=False)
+  monkeypatch.setattr(decentralized_diffusion, "LSP_fixedr", lambda: SimpleNamespace(name="LSP_fixedr"))
   monkeypatch.setattr(
     decentralized_diffusion, "LSPr", lambda: seen.setdefault("spr", "LSPr")
   )
@@ -94,7 +95,7 @@ def test_diffusion_run_uses_fixed_replicas_without_mutating_options(tmp_path, mo
   )
 
   def _solve_subproblem(sp_data, agents, sp, *args):
-    seen["sp"] = sp
+    seen["sp"] = sp.name
     seen["r_bar"] = dict(sp_data[None].get("r_bar", {}))
     return (
       sp_data,
@@ -110,12 +111,12 @@ def test_diffusion_run_uses_fixed_replicas_without_mutating_options(tmp_path, mo
       {"tot": 0.0},
     )
 
-  monkeypatch.setattr(decentralized_diffusion, "solve_subproblem", _solve_subproblem)
+  monkeypatch.setattr(linear, "solve_subproblem", _solve_subproblem)
   monkeypatch.setattr(run_centralized_model, "get_current_load", lambda *args: {})
   monkeypatch.setattr(run_centralized_model, "update_data",
                       lambda data, update: {None: {**data[None], **update}})
   monkeypatch.setattr(
-    decentralized_diffusion,
+    linear,
     "compute_residual_capacity",
     lambda *args: (np.zeros((1, 1)), np.zeros((1, 1)), np.zeros((1, 1))),
   )
@@ -129,7 +130,7 @@ def test_diffusion_run_uses_fixed_replicas_without_mutating_options(tmp_path, mo
 
   monkeypatch.setattr(decentralized_diffusion, "define_assignments", _define_assignments)
   monkeypatch.setattr(
-    run_faasmacro,
+    linear,
     "combine_solutions",
     lambda *args: {"sp": {"x": np.zeros((1, 1)), "y": np.zeros((1, 1, 1)), "z": np.zeros((1, 1)),
                           "r": np.ones((1, 1)), "xi": np.zeros((1, 1, 1)), "rho": np.zeros(1),

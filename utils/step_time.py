@@ -97,9 +97,13 @@ def active() -> bool:
   return _clock.get() is not None
 
 
+def in_phase() -> bool:
+  return _phase.get() is not None
+
+
 @contextmanager
 def parallel_phase():
-  if _phase.get() is not None:
+  if in_phase():
     raise RuntimeError("nested parallel phase: each per-node computation belongs to one phase")
   phase = Phase()
   token = _phase.set(phase)

@@ -72,6 +72,7 @@ def test_buyer_waterfill_order_and_reductions(n,nf,prices):
   for a,b in zip(arrays,before): np.testing.assert_array_equal(a,b)
 
 
+# The calls below are f(*[*args,x]) and not f(*args,x): for mypy a list could already fill every parameter.
 def auction_fixture(n=8,nf=3):
   rng=np.random.default_rng(345)
   data=make_data(n,nf)
@@ -90,7 +91,7 @@ def auction_fixture(n=8,nf=3):
 def test_madea_bids_preserve_order(unit,internal,force):
   args=list(auction_fixture());args[6].update(unit_bids=unit,use_internal_value=internal)
   expected=define_bids(*args,force)
-  actual=define_bids_cuda(*args,force)
+  actual=define_bids_cuda(*[*args,force])
   for a,b in zip(actual[:2],expected[:2]):pd.testing.assert_frame_equal(a,b,check_exact=True)
   assert actual[2]==expected[2]
 
@@ -100,7 +101,7 @@ def test_madea_bids_preserve_order(unit,internal,force):
 def test_diffusion_bids_preserve_order(unit,force):
   args=list(auction_fixture());args.pop(2);args[5].update(unit_bids=unit)
   expected=define_assignments(*args,force)
-  actual=define_assignments_cuda(*args,force)
+  actual=define_assignments_cuda(*[*args,force])
   for a,b in zip(actual[:2],expected[:2]):pd.testing.assert_frame_equal(a,b,check_exact=True)
   assert actual[2]==expected[2]
 
@@ -109,17 +110,17 @@ def test_diffusion_bids_preserve_order(unit,force):
 def test_madea2_known_memory_values(mode,monkeypatch):
   import madea2
   args=list(auction_fixture());args[6].update(unit_bids=False,memory_bid_value=mode)
-  expected=madea2.define_bids(*args,True)
+  expected=madea2.define_bids(*[*args,True])
   calls=[]
   def adapter(*a,**kw):
     calls.append(True)
     return define_bids_cuda(*a,**kw)
   monkeypatch.setattr(madea2,'_madea_bids',adapter)
-  actual=madea2.define_bids(*args,True)
+  actual=madea2.define_bids(*[*args,True])
   assert calls
   from utils.compute_backend import compute_session
   with compute_session({'compute_device':'cuda'}) as coverage:
-    actual=madea2.define_bids(*args,True)
+    actual=madea2.define_bids(*[*args,True])
   assert any(row['backend']=='cuda' and row['operation']=='define_bids' for row in coverage)
   for a,b in zip(actual[:2],expected[:2]):pd.testing.assert_frame_equal(a,b,check_exact=True)
 
@@ -132,9 +133,9 @@ def test_madea2_does_not_read_unrequested_memory_values(mode,monkeypatch):
   args[3][None]['beta']={(1,2,1):4.}
   args[4][:]=0;args[4][0,1:]=1;args[5][:]=0;args[5][2]=2
   args[6].update(unit_bids=False,memory_bid_value=mode)
-  expected=madea2.define_bids(*args,False)
+  expected=madea2.define_bids(*[*args,False])
   monkeypatch.setattr(madea2,'_madea_bids',define_bids_cuda)
-  actual=madea2.define_bids(*args,False)
+  actual=madea2.define_bids(*[*args,False])
   for a,b in zip(actual[:2],expected[:2]):pd.testing.assert_frame_equal(a,b,check_exact=True)
 
 
@@ -161,7 +162,7 @@ def test_powerd_preserves_exact_samples_and_rng(unit,criterion):
   args=list(auction_fixture());args.pop(2);args[5].update(d=2,unit_bids=unit,criterion=criterion)
   cpu_rng=np.random.default_rng(929);gpu_rng=np.random.default_rng(929)
   expected=sample_assignments(*args,True,cpu_rng)
-  actual=sample_assignments_cuda(*args,True,gpu_rng)
+  actual=sample_assignments_cuda(*[*args,True,gpu_rng])
   assert cpu_rng.bit_generator.state==gpu_rng.bit_generator.state
   for a,b in zip(actual[:2],expected[:2]):pd.testing.assert_frame_equal(a,b,check_exact=True)
   assert actual[2]==expected[2]
@@ -171,10 +172,10 @@ def test_powerd_preserves_exact_samples_and_rng(unit,criterion):
 def test_price_free_methods_ignore_auction_internal_value(kind):
   args=list(auction_fixture());args.pop(2);args[5].update(unit_bids=False,use_internal_value=True,d=2)
   if kind=='diffusion':
-    expected=define_assignments(*args,True);actual=define_assignments_cuda(*args,True)
+    expected=define_assignments(*[*args,True]);actual=define_assignments_cuda(*[*args,True])
   else:
     expected=sample_assignments(*args,True,np.random.default_rng(34))
-    actual=sample_assignments_cuda(*args,True,np.random.default_rng(34))
+    actual=sample_assignments_cuda(*[*args,True,np.random.default_rng(34)])
   for a,b in zip(actual[:2],expected[:2]):pd.testing.assert_frame_equal(a,b,check_exact=True)
 
 
@@ -190,7 +191,7 @@ def test_fractional_request_domain_stays_cpu(kind,monkeypatch):
     monkeypatch.setattr(decentralized_diffusion,'VAR_TYPE',float);args.pop(2)
     cpu,gpu=define_assignments,define_assignments_cuda
   expected=cpu(*args,True)
-  with compute_session({'compute_device':'cuda'}) as coverage:actual=gpu(*args,True)
+  with compute_session({'compute_device':'cuda'}) as coverage:actual=gpu(*[*args,True])
   for a,b in zip(actual[:2],expected[:2]):pd.testing.assert_frame_equal(a,b,check_exact=True)
   assert coverage[-1]['backend']=='cpu'
 

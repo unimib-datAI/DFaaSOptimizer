@@ -7,6 +7,7 @@ import pyomo.environ as pyo
 import pytest
 
 import run_faasmadea as madea
+from local_optimizers import linear
 
 
 @pytest.mark.parametrize("optimal", [True, False])
@@ -18,7 +19,7 @@ def test_identical_flows_reuse_only_optimal_reoptimization(tmp_path, monkeypatch
   config.update(base_solution_folder=str(tmp_path), solver_name="glpk", max_run_time=0)
   config["solver_options"]["general"] = {"TimeLimit": 120, "mipgap": 1e-5}
   flows, auctions = [], []
-  real_welfare, real_evaluate = madea.compute_social_welfare, madea.evaluate_bids
+  real_welfare, real_evaluate = linear.compute_social_welfare, madea.evaluate_bids
 
   def welfare(*args, **kwargs):
     flows.append(args[5].copy())
@@ -32,7 +33,7 @@ def test_identical_flows_reuse_only_optimal_reoptimization(tmp_path, monkeypatch
       return np.zeros_like(args[3]), args[5], np.zeros_like(args[6]), 0
     return real_evaluate(*args, **kwargs)
 
-  monkeypatch.setattr(madea, "compute_social_welfare", welfare)
+  monkeypatch.setattr(linear, "compute_social_welfare", welfare)
   monkeypatch.setattr(madea, "evaluate_bids", evaluate)
   folder = madea.run(config, parallelism=0, log_on_file=True, disable_plotting=True)
 

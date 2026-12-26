@@ -8,6 +8,7 @@ import pytest
 
 from hierarchical_auction import madea_cycles_runner as runner
 from hierarchical_auction.iterative_engine import IterativeHierarchicalAuctionEngine
+from local_optimizers import linear
 from postprocessing import load_solution
 from utils.centralized import encode_solution, validate_centralized_solution
 from test_review_distributed_regressions import _materialized_config, _two_node_data
@@ -20,13 +21,13 @@ def test_hierarchical_pg_reserves_requested_time_before_starting_an_auction(tmp_
   config = _materialized_config(tmp_path, data)
   config['solver_options'] = {'general': {'algorithm_time_limit': 30}, 'madea_pg': {'time_limit': 10}}
   clock = [0.]
-  solve = runner.solve_subproblem
+  solve = linear.solve_subproblem
   def delayed(*args, **kwargs):
     result = solve(*args, **kwargs)
     result[-1]['tot'] = 20.
     clock[0] = 20.
     return result
-  monkeypatch.setattr(runner, 'solve_subproblem', delayed)
+  monkeypatch.setattr(linear, 'solve_subproblem', delayed)
   from utils import step_time
   monkeypatch.setattr(step_time, 'perf_counter', lambda: clock[0])
   folder = Path(runner._run(config, 0, True, True,
@@ -53,12 +54,12 @@ def test_every_variant_stops_on_the_modelled_budget(tmp_path, monkeypatch, refin
   config['solver_options'] = {'general': {'algorithm_time_limit': 30},
                              'madea_pg': {'time_limit': pg_budget, 'max_sweeps': sweeps}}
   clock = [0.]
-  solve = runner.solve_subproblem
+  solve = linear.solve_subproblem
   def delayed(*args, **kwargs):
     result = solve(*args, **kwargs)
     clock[0] = 40.
     return result
-  monkeypatch.setattr(runner, 'solve_subproblem', delayed)
+  monkeypatch.setattr(linear, 'solve_subproblem', delayed)
   from utils import step_time
   monkeypatch.setattr(step_time, 'perf_counter', lambda: clock[0])
   folder = Path(runner._run(config, 0, True, True,
@@ -78,11 +79,10 @@ def test_every_variant_stops_on_the_modelled_budget(tmp_path, monkeypatch, refin
 
 
 def test_pg_fractional_auction_budget_keeps_glpk_solver_limit_integer(tmp_path, monkeypatch):
-  import run_faasmadea as madea
   from models.sp import LSPr_x
   class FallbackRestricted(LSPr_x):
     """Force the real MILP solver outside the exact-type direct backend."""
-  monkeypatch.setattr(madea, 'LSPr_x', FallbackRestricted)
+  monkeypatch.setattr(runner, 'LSPr_x', FallbackRestricted)
   data = _two_node_data()
   data[None]['incoming_load'] = {(1, 1): 5, (2, 1): 0}
   data[None]['memory_capacity'][1] = 0

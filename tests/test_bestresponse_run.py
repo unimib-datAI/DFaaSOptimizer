@@ -1,6 +1,10 @@
+from types import SimpleNamespace
+
 import numpy as np
 
 import decentralized_bestresponse as mabr
+import run_faasmacro
+from local_optimizers import linear
 from frame_stubs import stub_frame
 
 
@@ -9,8 +13,8 @@ def test_run_br_o_uses_fixed_replicas_and_does_not_mutate_options(tmp_path, monk
   base_data = {None: {"Nn": {None: 1}, "Nf": {None: 1}, "neighborhood": {(1, 1): 0}}}
 
   decoded = stub_frame(monkeypatch, base_data, reference_r=[[3]])
-  monkeypatch.setattr(mabr, "LSP", lambda: "LSP")
-  monkeypatch.setattr(mabr, "LSP_fixedr", lambda: "LSP_fixedr")
+  monkeypatch.setattr(mabr, "LSP", lambda: SimpleNamespace(name="LSP"))
+  monkeypatch.setattr(mabr, "LSP_fixedr", lambda: SimpleNamespace(name="LSP_fixedr"))
   monkeypatch.setattr(mabr, "LSPr", lambda: seen.setdefault("spr", "LSPr"))
   monkeypatch.setattr(mabr, "LSPr_fixedr", lambda: seen.setdefault("spr", "LSPr_fixedr"))
 
@@ -21,9 +25,10 @@ def test_run_br_o_uses_fixed_replicas_and_does_not_mutate_options(tmp_path, monk
             np.ones((1, 1)), np.array([5.0]), np.zeros((1, 1)),
             {"tot": 0.0}, {"tot": "ok"}, {"tot": 0.0})
 
-  monkeypatch.setattr(mabr, "solve_subproblem", _solve_subproblem)
-  monkeypatch.setattr(mabr, "compute_residual_capacity",
+  monkeypatch.setattr(linear, "solve_subproblem", _solve_subproblem)
+  monkeypatch.setattr(linear, "compute_residual_capacity",
     lambda *a: (np.zeros((1, 1)), np.zeros((1, 1)), np.zeros((1, 1))))
+  monkeypatch.setattr(linear, "combine_solutions", run_faasmacro.combine_solutions)
   def _best_response_sweep(*args, **kwargs):
     seen["coordination_rho"] = np.array(args[4], copy=True)
     return (
@@ -50,7 +55,7 @@ def test_run_br_o_uses_fixed_replicas_and_does_not_mutate_options(tmp_path, monk
 
   mabr.run_br_o(config, parallelism=0, disable_plotting=True)
 
-  assert seen["sp"] == "LSP_fixedr"
+  assert seen["sp"].name == "LSP_fixedr"
   assert seen["spr"] == "LSPr_fixedr"
   assert seen["r_bar"] == {(1, 1): 3}
   assert (seen["coordination_rho"] == 0).all()

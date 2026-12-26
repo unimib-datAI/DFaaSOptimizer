@@ -8,6 +8,8 @@ import pyomo.environ as pyo
 import pytest
 
 import run_faasmadea as madea
+from local_optimizers import linear
+from run_faasmacro import combine_solutions
 from hierarchical_auction import madea_cycles_runner as madea_runner
 from hierarchical_auction import madea_level_cycles_runner
 from hierarchical_auction.engine import HierarchicalAuctionEngine, LevelResult
@@ -52,7 +54,7 @@ def test_resumed_cycle_attempts_memory_fallback_without_losing_incumbent(
   if complete_incumbent:
     incumbent_y[0, 2, 0] = 1
     incumbent_rho[2] = 0
-  incumbent = madea.combine_solutions(
+  incumbent = combine_solutions(
     3, 1, data, data[None]["incoming_load"], x, state.sp_r, incumbent_rho,
     None, incumbent_y, None, None, None, None,
   )
@@ -126,9 +128,8 @@ def cycle_run(tmp_path, monkeypatch, request):
     rho = np.array([1., 2.]) - r[:, 0]
     return (x, y, None, None, r, rho), 0.0, "optimal", 0.1
 
-  monkeypatch.setattr(madea_runner, "solve_subproblem", solve)
-  monkeypatch.setattr(madea_runner, "compute_social_welfare", welfare)
-  monkeypatch.setattr(madea, "compute_social_welfare", welfare)
+  monkeypatch.setattr(linear, "solve_subproblem", solve)
+  monkeypatch.setattr(linear, "compute_social_welfare", welfare)
   events = []
   real_define = madea.define_bids
 
@@ -409,7 +410,7 @@ def test_rerouting_without_served_load_or_welfare_gain_stops(tmp_path, monkeypat
   import run_centralized_model  # the frame's problem loading
   monkeypatch.setattr(run_centralized_model, "init_problem", lambda *a: (data, {}, [0, 1, 2], graph))
   monkeypatch.setattr(run_centralized_model, "get_current_load", lambda *a: data[None]["incoming_load"])
-  monkeypatch.setattr(madea_runner, "solve_subproblem", lambda *a: (
+  monkeypatch.setattr(linear, "solve_subproblem", lambda *a: (
     data, np.zeros((3, 1)), None, None, np.array([[2.], [0.], [0.]]),
     np.ones((3, 1)), np.zeros(3), None,
     {"tot": 0}, {"tot": "optimal"}, {"tot": 0},
@@ -423,7 +424,7 @@ def test_rerouting_without_served_load_or_welfare_gain_stops(tmp_path, monkeypat
     state.y.fill(0)
     state.y[0, count, 0] = 1
     state.omega = np.array([[1.], [0.], [0.]])
-    state.best_centralized_solution = madea.combine_solutions(
+    state.best_centralized_solution = combine_solutions(
       3, 1, data, data[None]["incoming_load"], np.zeros((3, 1)),
       state.sp_r, state.sp_rho, None, state.y, None, None, None, None,
     )

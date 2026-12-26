@@ -163,7 +163,7 @@ def test_runner_enters_iterative_engine_only_after_complete_madea_phase(tmp_path
   import pandas as pd
   import run_faasmadea as madea
   import run_centralized_model  # the frame's problem loading
-  from hierarchical_auction import madea_cycles_runner as shared
+  from local_optimizers import linear
   from hierarchical_auction import madea_level_cycles_runner as runner
   from hierarchical_auction.iterative_engine import IterativeHierarchicalAuctionEngine
 
@@ -187,12 +187,12 @@ def test_runner_enters_iterative_engine_only_after_complete_madea_phase(tmp_path
     data, {}, list(range(n)), nx.from_numpy_array(neighborhood),
   ))
   monkeypatch.setattr(run_centralized_model, "get_current_load", lambda *a: data[None]["incoming_load"])
-  monkeypatch.setattr(shared, "solve_subproblem", lambda *a: (
+  monkeypatch.setattr(linear, "solve_subproblem", lambda *a: (
     data, np.zeros((n, 1)), None, None, inputs["omega"].copy(),
     inputs["residual_capacity"].copy(), np.zeros(n), None,
     {"tot": 0}, {"tot": "optimal"}, {"tot": 0},
   ))
-  monkeypatch.setattr(shared, "compute_social_welfare", lambda *a: (
+  monkeypatch.setattr(linear, "compute_social_welfare", lambda *a: (
     (None, None, None, None, inputs["residual_capacity"].copy(), np.zeros(n)),
     0., "optimal", 0.,
   ))

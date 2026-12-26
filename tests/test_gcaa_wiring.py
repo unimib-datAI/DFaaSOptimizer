@@ -65,11 +65,8 @@ def test_gcaa_run_stops_when_no_bids_available(tmp_path, monkeypatch):
       "neighborhood": {(1, 1): 0},
     }
   }
-  import run_faasmacro
-  import utils.faasmacro
+  from local_optimizers import linear
   decoded = stub_frame(monkeypatch, base_data)
-  monkeypatch.setattr(decentralized_gcaa, "LSP", lambda: "LSP")
-  monkeypatch.setattr(decentralized_gcaa, "LSPr", lambda: "LSPr")
 
   def _solve_subproblem(sp_data, agents, sp, *args):
     return (
@@ -86,9 +83,9 @@ def test_gcaa_run_stops_when_no_bids_available(tmp_path, monkeypatch):
       {"tot": 0.0},
     )
 
-  monkeypatch.setattr(decentralized_gcaa, "solve_subproblem", _solve_subproblem)
+  monkeypatch.setattr(linear, "solve_subproblem", _solve_subproblem)
   monkeypatch.setattr(
-    decentralized_gcaa, "compute_residual_capacity",
+    linear, "compute_residual_capacity",
     lambda *args: (np.zeros((1, 1)), np.zeros((1, 1)), np.zeros((1, 1))),
   )
   monkeypatch.setattr(
@@ -100,9 +97,9 @@ def test_gcaa_run_stops_when_no_bids_available(tmp_path, monkeypatch):
     ),
   )
   expected_solution = {"sp": dict(ONE_NODE)}
-  monkeypatch.setattr(run_faasmacro, "combine_solutions", lambda *args: expected_solution)
-  for owner in (decentralized_gcaa, utils.faasmacro):   # no welfare: the first incumbent is kept
-    monkeypatch.setattr(owner, "compute_centralized_objective", lambda *args: -np.inf)
+  monkeypatch.setattr(linear, "combine_solutions", lambda *args: expected_solution)
+  # no welfare: the first incumbent is kept
+  monkeypatch.setattr(decentralized_gcaa, "compute_centralized_objective", lambda *args: -np.inf)
 
   config = {
     "base_solution_folder": str(tmp_path),

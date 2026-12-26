@@ -376,7 +376,34 @@ class WelfareEngine(PlasmaEngine):
       raise ValueError('n_rounds must be positive')
     for node, load in zip(self.nodes, arrivals):
       node.start_window(load, self.clock.round, initialize=False)
-    alive = [i for i, node in enumerate(self.nodes) if node.alive]
+    pool = self._first_plans([i for i, node in enumerate(self.nodes) if node.alive])
+    self.accepted_trades = 0
+
+    def on_round(round_):
+      # No predefined turns: nodes negotiate in a seeded random arrival order.
+      for batch in self._negotiation_batches(self._arrival_order()):
+        self._negotiate_batch(round_, batch, pool)
+      self._send_heartbeats(round_)
+
+    def should_stop():
+      return step_time.current_modelled() >= time_limit
+
+    completed = self.clock.run(n_rounds, on_round, should_stop=should_stop)
+    limit_reached = should_stop()
+    # Observer/export only. No global arrays are used to select transactions.
+    with step_time.untimed():
+      x = np.array([node.x for node in self.nodes])
+      z = np.array([node.z for node in self.nodes])
+      r = np.array([node.r for node in self.nodes])
+      y = np.zeros((len(self.nodes), len(self.nodes), self.nodes[0].Nf))
+      for i, node in enumerate(self.nodes):
+        for k, j in enumerate(node.params.nbrs):
+          y[i, j] = node.y[k]
+      return StepResult(x, z, y, np.transpose(y, (1, 0, 2)), r,
+                        completed_rounds=completed, time_limit_reached=limit_reached)
+
+  def _first_plans(self, alive):
+    """The plan of each node by itself, and the pool that made them, if any."""
     from utils.compute_backend import cuda_dp_compute_enabled
     gpu_jobs=0
     gpu_batch=False
@@ -411,36 +438,13 @@ class WelfareEngine(PlasmaEngine):
         node = self.nodes[i]
         node.r, node.x = plan.r, plan.x
         node.z = node.load - node.x
-    self.accepted_trades = 0
-
-    def on_round(round_):
-      # No predefined turns: nodes negotiate in a seeded random arrival order.
-      for batch in self._negotiation_batches(self._arrival_order()):
-        self._negotiate_batch(round_, batch, pool)
-      self._send_heartbeats(round_)
-
-    def should_stop():
-      return step_time.current_modelled() >= time_limit
-
-    completed = self.clock.run(n_rounds, on_round, should_stop=should_stop)
-    limit_reached = should_stop()
-    # Observer/export only. No global arrays are used to select transactions.
-    with step_time.untimed():
-      x = np.array([node.x for node in self.nodes])
-      z = np.array([node.z for node in self.nodes])
-      r = np.array([node.r for node in self.nodes])
-      y = np.zeros((len(self.nodes), len(self.nodes), self.nodes[0].Nf))
-      for i, node in enumerate(self.nodes):
-        for k, j in enumerate(node.params.nbrs):
-          y[i, j] = node.y[k]
-      return StepResult(x, z, y, np.transpose(y, (1, 0, 2)), r,
-                        completed_rounds=completed, time_limit_reached=limit_reached)
+    return pool
 
 
-def run(config, parallelism=0, log_on_file=False, disable_plotting=False):
+def run(config, parallelism=0, log_on_file=False, disable_plotting=False, *, local_optimizer=None):
   from plasma.runner import run as run_plasma
   WelfareOptions.from_config(config)
-  return run_plasma(config, parallelism, log_on_file, disable_plotting, welfare=True)
+  return run_plasma(config, parallelism, log_on_file, disable_plotting, welfare=True, local_optimizer=local_optimizer)
 
 
 if __name__ == '__main__':

@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import networkx as nx
 import numpy as np
@@ -8,6 +9,7 @@ import pytest
 import decentralized_frankwolfe
 import run
 from frame_stubs import ONE_NODE, stub_frame
+from local_optimizers import linear
 
 
 def test_frankwolfe_run_uses_fixed_replicas_and_does_not_mutate_config(tmp_path, monkeypatch):
@@ -21,8 +23,8 @@ def test_frankwolfe_run_uses_fixed_replicas_and_does_not_mutate_config(tmp_path,
   }
   m = decentralized_frankwolfe
   decoded = stub_frame(monkeypatch, base_data, reference_r=[[3]])
-  monkeypatch.setattr(m, "LSP", lambda: "LSP")
-  monkeypatch.setattr(m, "LSP_fixedr", lambda: "LSP_fixedr")
+  monkeypatch.setattr(m, "LSP", lambda: SimpleNamespace(name="LSP"))
+  monkeypatch.setattr(m, "LSP_fixedr", lambda: SimpleNamespace(name="LSP_fixedr"))
   monkeypatch.setattr(m, "LSPr", lambda: seen.setdefault("spr", "LSPr"))
   monkeypatch.setattr(m, "LSPr_fixedr", lambda: seen.setdefault("spr", "LSPr_fixedr"))
 
@@ -39,10 +41,10 @@ def test_frankwolfe_run_uses_fixed_replicas_and_does_not_mutate_config(tmp_path,
     seen["coordination_rho"] = np.array(rho, copy=True)
     return np.zeros_like(y), {"accepted": 0.0}
 
-  monkeypatch.setattr(m, "solve_subproblem", _solve_subproblem)
+  monkeypatch.setattr(linear, "solve_subproblem", _solve_subproblem)
   monkeypatch.setattr(m, "frankwolfe_assignments", _assignments)
   monkeypatch.setattr(m, "fw_parameters", lambda data: {})
-  monkeypatch.setattr(m, "combine_solutions", lambda *args: {"sp": dict(ONE_NODE)})
+  monkeypatch.setattr(linear, "combine_solutions", lambda *args: {"sp": dict(ONE_NODE)})
   monkeypatch.setattr(m, "compute_centralized_objective", lambda *args: -1.0)
   monkeypatch.setattr(m, "check_feasibility", lambda *args: (True, "ok"))
 
@@ -68,7 +70,7 @@ def test_frankwolfe_run_uses_fixed_replicas_and_does_not_mutate_config(tmp_path,
 
   folder = m.run(config, parallelism=0, disable_plotting=True)
 
-  assert seen["sp"] == "LSP_fixedr"
+  assert seen["sp"].name == "LSP_fixedr"
   assert seen["spr"] == "LSPr_fixedr"
   assert seen["r_bar"] == {(1, 1): 3}
   assert (seen["coordination_rho"] == 0).all()

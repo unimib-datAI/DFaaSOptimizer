@@ -4,6 +4,7 @@ import os
 from functools import partial
 
 import numpy as np
+from local_optimizers import LocalOptimizer, named
 from utils import run_frame, step_time
 import pandas as pd
 
@@ -51,6 +52,7 @@ OUTPUTS = {"LSPc": run_frame.Output(checkpoint=True)}
 def run(
     config: dict, parallelism: int, log_on_file: bool = False,
     disable_plotting: bool = False, *, welfare: bool = False,
+    local_optimizer: LocalOptimizer | None = None,
   ) -> str:
   # The original PLASMA stays single-process; Welfare parallelizes local DP only.
   if welfare:
@@ -58,12 +60,15 @@ def run(
     opts = WelfareOptions.from_config(config)
   else:
     opts = PlasmaOptions.from_config(config)
+  method, config = named("Plasma-Welfare" if welfare else "Plasma", config, local_optimizer)
+  if local_optimizer is not None and opts.W != 1:
+    raise ValueError("local_optimizer needs windows of PLASMA with W = 1: its nodes count the requests of a step")
   # the engine, its nodes and generators persist across the steps of the run
   state = {"engine": None, "messages": [], "trades": []}
   folder = run_frame.run(
     config, parallelism, log_on_file=log_on_file, disable_plotting=disable_plotting,
-    method="Plasma-Welfare" if welfare else "Plasma", outputs=OUTPUTS,
-    solve_step=partial(_solve_step, opts=opts, welfare=welfare, state=state),
+    method=method, outputs=OUTPUTS,
+    solve_step=partial(_solve_step, opts=opts, welfare=welfare, state=state, local_optimizer=local_optimizer),
   )
   pd.DataFrame(state["messages"]).to_csv(os.path.join(folder, "plasma_messages.csv"), index=False)
   if welfare:
@@ -71,8 +76,14 @@ def run(
   return folder
 
 
-def _engine(ctx, opts, welfare: bool):
+def _engine(ctx, opts, welfare: bool, local_optimizer):
   seed = ctx.config["seed"]
+  if local_optimizer is not None:
+    from plasma import answering
+    node, engine = ((answering.AnsweringWelfareNode, answering.AnsweringWelfareEngine) if welfare else
+                    (answering.AnsweringNode, answering.AnsweringEngine))
+    return engine(build_nodes(ctx.base_data, opts, seed, node_class=node), opts,
+                  np.random.default_rng(seed), local_optimizer)
   if welfare:
     from plasma.welfare import WelfareNode, WelfareEngine
     nodes = build_nodes(ctx.base_data, opts, seed, node_class=WelfareNode)
@@ -81,12 +92,13 @@ def _engine(ctx, opts, welfare: bool):
   return PlasmaEngine(nodes, opts, np.random.default_rng(seed))
 
 
-def _solve_step(ctx, t: int, data: dict, *, opts, welfare: bool, state: dict) -> run_frame.StepResult:
+def _solve_step(ctx, t: int, data: dict, *, opts, welfare: bool, state: dict,
+                local_optimizer: LocalOptimizer | None = None) -> run_frame.StepResult:
   """At most ``rounds_per_step`` complete rounds on a W-second arrival window."""
   Nn, Nf = ctx.Nn, ctx.Nf
   with step_time.untimed():  # set-up and load conversion: not the decision
     if state["engine"] is None:
-      state["engine"] = _engine(ctx, opts, welfare)
+      state["engine"] = _engine(ctx, opts, welfare, local_optimizer)
     engine = state["engine"]
     d = ctx.base_data[None]
     loadt = data[None]["incoming_load"]
@@ -98,6 +110,8 @@ def _solve_step(ctx, t: int, data: dict, *, opts, welfare: bool, state: dict) ->
     # than invent traffic when a short window rounds above the original load.
     arrivals = np.floor(load * opts.W).astype(int)
     msgs_before, hb_before = engine.msg_count, engine.hb_count
+  if local_optimizer is not None:
+    engine.start(ctx, data)
   res = engine.run_rounds(opts.rounds_per_step, arrivals, time_limit=ctx.time_limit)
   with step_time.untimed():  # outputs of the step
     # Shared artifacts and objective use requests/second, like the other models.
@@ -126,7 +140,13 @@ def _solve_step(ctx, t: int, data: dict, *, opts, welfare: bool, state: dict) ->
       "msgs_per_node_s": (engine.msg_count - msgs_before) / (Nn * seconds),
       "hb_per_node_s": (engine.hb_count - hb_before) / (Nn * seconds),
     })
-    objective = compute_centralized_objective(data, x, y, z)
+    solution = dict(x=x, y=y, z=z, r=res.r, xi=xi, rho=rho, U=U)
+    if local_optimizer is None:
+      objective = compute_centralized_objective(data, x, y, z)
+    else:  # each node keeps more, if it can
+      csol = local_optimizer.solution(engine.x, engine.y, engine.r, engine.rho)
+      data = local_optimizer.data
+      solution, objective = csol["sp"], run_frame.score(data, csol)
   # format matches results_postprocessing's shared parser (run.py
   # load_termination_condition): "{criterion} (it: {iteration}; obj.
   # deviation: {deviation})". Check the time reason first, including a final round
@@ -135,8 +155,9 @@ def _solve_step(ctx, t: int, data: dict, *, opts, welfare: bool, state: dict) ->
   if res.time_limit_reached:
     criterion = f"reached time limit: {step_time.current_modelled()} >= {ctx.time_limit}"
   return run_frame.StepResult(
-    solutions={"LSPc": dict(x=x, y=y, z=z, r=res.r, xi=xi, rho=rho, U=U)},
+    solutions={"LSPc": solution},
     objective=objective,
-    termination=f"{criterion} (it: {res.completed_rounds}; obj. deviation: {None})",
+    # with a local_optimizer the index of the last round, like the methods that already have one
+    termination=f"{criterion} (it: {res.completed_rounds - (local_optimizer is not None)}; obj. deviation: {None})",
     data=data,
   )

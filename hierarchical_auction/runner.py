@@ -19,22 +19,16 @@ import pandas as pd
 
 from decentralized_auction import (
   check_stopping_criteria,
-  compute_residual_capacity,
   define_bids,
   evaluate_bids,
   start_additional_replicas,
 )
 from hierarchical_auction.engine import HierarchicalAuctionEngine
 from hierarchical_auction.types import FloatArray
-from models.sp import LSP, LSP_detailed, LSPr_x
-from run_faasmacro import (
-  parallel_solver_run,
-  combine_solutions,
-  compute_centralized_objective,
-  compute_social_welfare,
-  cache_fixed_welfare,
-  solve_subproblem,
-)
+from local_optimizers import LocalOptimizer
+from local_optimizers.linear import Linear
+from models.sp import LSP, LSP_detailed
+from run_faasmacro import parallel_solver_run, compute_centralized_objective
 from utils.common import load_configuration
 from utils.faasmacro import relative_objective_gap
 from utils import communication, run_frame, run_log, step_time
@@ -106,13 +100,19 @@ def run(
   engine_class: type[HierarchicalAuctionEngine] = HierarchicalAuctionEngine,
   refine_welfare: bool = False,
   detailed_init: bool = False,
+  local_optimizer: LocalOptimizer | None = None,
 ) -> str:
+  # how each node decides (local_optimizers): by default the linear problems, with these options
+  if local_optimizer is not None and detailed_init:
+    raise ValueError("local_optimizer excludes detailed_init")
   method = "HierarchicalOneShotPG" if refine_welfare else "HierarchicalAuction"
-  if detailed_init:
+  if detailed_init or local_optimizer is not None:
     if "opt_solution_folder" in config:
-      raise ValueError("LSP_detailed initialization does not support opt_solution_folder")
-    method = "hierarchical-one-shot-detailed"
-    config = {**config, "algorithm": method, "local_reference": "LSP_detailed"}
+      raise ValueError("this local optimizer does not support opt_solution_folder")
+    method = ("hierarchical-one-shot-detailed" if detailed_init else
+              f"hierarchical-one-shot-{'pg-' if refine_welfare else ''}{local_optimizer.name}")
+    config = {**config, "algorithm": method,
+              "local_reference": "LSP_detailed" if detailed_init else local_optimizer.name}
   if refine_welfare:
     from madea_pg import refinement_options
     refinement_options(config)  # invalid refinement limits fail before the run
@@ -123,7 +123,8 @@ def run(
     config, parallelism, log_on_file=log_on_file, disable_plotting=disable_plotting,
     method=method, outputs=OUTPUTS,
     solve_step=partial(_solve_step, engine_class=engine_class, auction_options=auction_options,
-                       refinement=refinement if refine_welfare else None, detailed_init=detailed_init),
+                       refinement=refinement if refine_welfare else None, detailed_init=detailed_init,
+                       local_optimizer=local_optimizer),
   )
   if refinement:
     pd.DataFrame(refinement).to_csv(os.path.join(folder, "refinement.csv"), index=False)
@@ -134,9 +135,10 @@ OUTPUTS = {"LSPc": run_frame.Output(checkpoint=True, plot_filename="sp.png", plo
 
 
 def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
-                refinement, detailed_init=False) -> run_frame.StepResult:
+                refinement, detailed_init=False,
+                local_optimizer: LocalOptimizer | None = None) -> run_frame.StepResult:
   Nn, Nf, tolerance = ctx.Nn, ctx.Nf, ctx.tolerance
-  loadt = data[None]["incoming_load"]
+  bounded = detailed_init or local_optimizer is not None  # stops at a plateau and at the time limit
   time_limit = ctx.time_limit
   with step_time.untimed():
     latency = ctx.dense_latency
@@ -151,19 +153,10 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
   p = np.zeros((Nn, Nf))
   fairness = np.zeros((Nn, Nf))
 
-  sp_data = deepcopy(data)
-  sp = LSP_detailed() if detailed_init else LSP()
-  spr = LSPr_x()
-  (
-    sp_data, sp_x, _, _sp_z, sp_omega, sp_r, sp_rho, _sp_u,
-    _obj, _tc, sp_runtime,
-  ) = solve_subproblem(
-    sp_data, ctx.agents, sp, ctx.solver_name, ctx.general_options, ctx.parallelism,
-  )
-  welfare = cache_fixed_welfare(lambda y, omega: compute_social_welfare(
-    spr, sp_data, ctx.agents, ctx.solver_name, ctx.general_options,
-    y, omega, ctx.parallelism, sp_x,
-  ))
+  if local_optimizer is None:
+    local_optimizer = Linear(LSP_detailed if detailed_init else LSP, start_additional_replicas)
+  sp_x, sp_omega, sp_r, sp_rho = local_optimizer.plan(ctx, data)
+  sp_data = local_optimizer.data
 
   it = 0
   stop_searching = False
@@ -173,7 +166,7 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
   best_centralized_solution: dict | None = None
   best_centralized_cost = -np.inf
   best_centralized_it = -1
-  improvements = deque(maxlen=ctx.config.get("patience", 1)) if detailed_init else None
+  improvements = deque(maxlen=ctx.config.get("patience", 1)) if bounded else None
   stagnant_rounds = 0
   engine = engine_class(
     neighborhood=ctx.neighborhood,
@@ -181,7 +174,8 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
     service_quantum=np.ones(Nf),
     max_depth=ctx.config.get("max_hierarchy_depth", 3),
     auction_options=auction_options,
-    modelled_time_limit=hierarchy_time_limit if detailed_init else None,
+    modelled_time_limit=hierarchy_time_limit if bounded else None,
+    local_optimizer=local_optimizer,
   )
 
   while not stop_searching:
@@ -194,9 +188,7 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
       previous_y, previous_r, previous_p = y.copy(), sp_r.copy(), p.copy()
       previous_fairness = fairness.copy()
 
-    capacity, blackboard, ell = compute_residual_capacity(
-      sp_x, y, sp_r, sp_data,
-    )
+    capacity, blackboard, ell = local_optimizer.capacity(sp_x, y, sp_r)
 
     level1_options = dict(auction_options)
     if isinstance(level1_options.get("eta"), list):
@@ -213,8 +205,9 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
     additional_replicas = np.zeros_like(sp_r)
     if len(bids) > 0:
       communication.requests("capacity_request", bids)
+      offers, available = local_optimizer.accept(bids, blackboard, y, first="b")
       auction_y, p, _, _ = evaluate_bids(
-        bids, blackboard, sp_data, previous_y=y, ell=ell, p=p,
+        offers, available, sp_data, previous_y=y, ell=ell, p=p,
         total_capacity=capacity, u0=u0, auction_options=level1_options,
         may_replace_existing_assignments=False,
       )
@@ -224,23 +217,15 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
       rmp_omega = compute_offloaded_demand(y)
       fairness += (rmp_omega > 0).astype(fairness.dtype)
 
-      spr_sol, _spr_obj, _spr_tc, spr_runtime = welfare(y, rmp_omega)
-
-      # sp_x = spr_sol[0]
-      sp_r = spr_sol[4]
-      sp_rho = spr_sol[5]
+      sp_x, sp_r, sp_rho, _ = local_optimizer.settle(sp_x, y)
       omega = sp_omega - rmp_omega
       omega[np.abs(omega) < tolerance] = 0.0
     else:
       communication.requests("memory_request", memory_bids)
-      additional_replicas, sp_rho = start_additional_replicas(
-        memory_bids, sp_r, sp_data, sp_rho,
-      )
+      additional_replicas, sp_rho = local_optimizer.grow(memory_bids, sp_r, sp_rho)
       sp_r += additional_replicas
 
-    capacity, blackboard, ell = compute_residual_capacity(
-      sp_x, y, sp_r, sp_data,
-    )
+    capacity, blackboard, ell = local_optimizer.capacity(sp_x, y, sp_r)
 
     result = engine.run_higher_levels(
       y=y,
@@ -254,22 +239,12 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
     rmp_omega = compute_offloaded_demand(y)
 
     if result.accepted_allocations:
-      spr_sol, _spr_obj, _spr_tc, spr_runtime = welfare(y, rmp_omega)
-
-      # sp_x = spr_sol[0]
-      sp_r = spr_sol[4]
-      sp_rho = spr_sol[5]
+      sp_x, sp_r, sp_rho, _ = local_optimizer.settle(sp_x, y)
       omega = sp_omega - rmp_omega
       omega[np.abs(omega) < tolerance] = 0.0
 
     with step_time.untimed():
-      csol = combine_solutions(
-        Nn, Nf, sp_data, loadt,
-        sp_x, sp_r, sp_rho,
-        np.zeros((Nn, Nf)), y, np.zeros((Nn, Nf)),
-        np.zeros((Nn, Nf)), np.zeros((Nn, Nn, Nf)),
-        np.zeros((Nn,)),
-      )
+      csol = local_optimizer.solution(sp_x, y, sp_r, sp_rho)
       cobj = compute_centralized_objective(
         sp_data, csol["sp"]["x"], csol["sp"]["y"], csol["sp"]["z"],
       )
@@ -314,6 +289,7 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
     from madea_pg import refine_solution
     incumbent, refined = refine_solution(
       sp_data, incumbent, ctx.config, time_limit - step_time.current_modelled(),
+      local_optimizer=local_optimizer, last=(sp_x, y, sp_r),
     )
     refinement.append({"time": t, **refined,
                        "hierarchy_rounds": it + 1,

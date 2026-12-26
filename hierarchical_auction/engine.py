@@ -9,10 +9,11 @@ resolves conflicts, and maps accepted tokens to concrete y flows.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import cast
 
 import numpy as np
+import pandas as pd
 
 from hierarchical_auction.flow_mapper import apply_allocations
 from utils import communication, step_time
@@ -30,6 +31,7 @@ from hierarchical_auction.types import (
   FloatArray,
   TokenRequest,
 )
+from local_optimizers import LocalOptimizer
 
 
 @dataclass
@@ -50,7 +52,9 @@ class HierarchicalAuctionEngine:
     max_depth: int = 3,
     auction_options: AuctionOptions | None = None,
     modelled_time_limit: float | None = None,
+    local_optimizer: LocalOptimizer | None = None,
   ) -> None:
+    """Without ``local_optimizer`` a seller serves all the tokens it announced."""
     self._neighborhood = neighborhood
     self._neighbors = [set(np.flatnonzero(row > 0).tolist()) for row in neighborhood]
     self._num_nodes = neighborhood.shape[0]
@@ -61,6 +65,7 @@ class HierarchicalAuctionEngine:
     )
     self.max_depth = max_depth
     self._modelled_time_limit = modelled_time_limit
+    self._local_optimizer = local_optimizer
     self._options = dict(auction_options or {})
 
     self._structure_graph = StructureGraph(
@@ -197,10 +202,10 @@ class HierarchicalAuctionEngine:
     # by the sellers before it, so the resolution order matters (not a phase).
     for k in range(self._num_nodes):
       for f in range(self._num_functions):
-        accepted = token_manager.resolve_node_function(k, f, remaining_demand)
-        if accepted:
-          token_manager.commit(accepted)
-          level_accepted.extend(accepted)
+        level_accepted.extend(token_manager.resolve_node_function(k, f, remaining_demand))
+    if level_accepted:
+      level_accepted = self._served(level_accepted, token_manager, current_y)
+      token_manager.commit(level_accepted)
 
     communication.hierarchy_results(requests, level_accepted)
     if not level_accepted:
@@ -209,6 +214,26 @@ class HierarchicalAuctionEngine:
       current_y, current_omega, level_accepted,
     )
     return LevelResult(current_y, current_omega, level_accepted)
+
+  def _served(
+    self, allocations: list[AcceptedAllocation], token_manager: CapacityTokenManager, y: FloatArray,
+  ) -> list[AcceptedAllocation]:
+    """What each seller can serve of its allocations, all its functions together: tokens count
+    one function at a time. A seller that refuses something sells no more of that function."""
+    if self._local_optimizer is None:
+      return allocations
+    requests = pd.DataFrame(
+      [(a.buyer_node, a.seller_node, a.function, a.quantity, a.bid_value) for a in allocations],
+      columns=["i", "j", "f", "d", "b"])
+    requests, _ = self._local_optimizer.accept(requests, token_manager.tokens.astype(float), y, first="b")
+    served = []
+    for a, quantity in zip(allocations, requests["d"].tolist()):
+      if quantity < a.quantity:
+        token_manager.close(a.seller_node, a.function)
+      if quantity > 0:
+        tokens = int(np.ceil(quantity / self._service_quantum[a.function]))
+        served.append(replace(a, tokens=tokens, quantity=float(quantity)))
+    return served
 
   def _aggregate_cuda(self,structures,values,field):
     from utils.compute_backend import cuda_compute_enabled,record_operation

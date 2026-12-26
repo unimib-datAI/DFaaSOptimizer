@@ -1,19 +1,16 @@
 import numpy as np
 import pandas as pd
 
-from run_faasmacro import (
-  parallel_solver_run,
-  compute_social_welfare,
-  solve_subproblem,
-)
+from run_faasmacro import parallel_solver_run
 from run_faasmadea import (
   check_ls_pr_feasibility_from_fixed_y,
   check_stopping_criteria,
-  compute_residual_capacity,
   define_bids,
 )
 from utils.faasmacro import compute_centralized_objective
 from utils.common import load_configuration
+from local_optimizers import LocalOptimizer
+from local_optimizers.linear import Linear
 from models.sp import LSP, LSPr
 
 from copy import deepcopy
@@ -108,22 +105,30 @@ def run(
     config: dict,
     parallelism: int,
     log_on_file: bool = False,
-    disable_plotting: bool = False
+    disable_plotting: bool = False,
+    *, local_optimizer: LocalOptimizer | None = None,
   ):
   gcaa_options = config["solver_options"]["gcaa"]
   if gcaa_options.get("unit_bids") is not True:
     raise ValueError("solver_options.gcaa.unit_bids must be true")
+  # how each node decides (local_optimizers): by default the linear problems
+  method = "FaaS-MAGCAA"
+  if local_optimizer is not None:
+    if "opt_solution_folder" in config:
+      raise ValueError("this local optimizer does not support opt_solution_folder")
+    method = f"{method}-{local_optimizer.name}"
+    config = {**config, "algorithm": method, "local_reference": local_optimizer.name}
   return run_frame.run(
     config, parallelism, log_on_file=log_on_file, disable_plotting=disable_plotting,
-    method="FaaS-MAGCAA", outputs=run_frame.LSP_OUTPUTS,
-    solve_step=partial(_solve_step, options=gcaa_options),
+    method=method, outputs=run_frame.LSP_OUTPUTS,
+    solve_step=partial(_solve_step, options=gcaa_options, local_optimizer=local_optimizer),
   )
 
 
-def _solve_step(ctx, t: int, data: dict, *, options: dict) -> run_frame.StepResult:
+def _solve_step(ctx, t: int, data: dict, *, options: dict,
+                local_optimizer: LocalOptimizer | None = None) -> run_frame.StepResult:
   """One GCAA step; a fixed reference (opt_solution_folder) is not used."""
   Nn, Nf, tolerance = ctx.Nn, ctx.Nf, ctx.tolerance
-  loadt = data[None]["incoming_load"]
   # GCAA bids are pure utility: price stays at zero forever (no
   # evaluate_bids-style price adaptation)
   no_price = np.zeros((Nn, Nf))
@@ -131,16 +136,10 @@ def _solve_step(ctx, t: int, data: dict, *, options: dict) -> run_frame.StepResu
   # has no replica-bidding, a buyer with no convenient seller just gets
   # the null assignment (utility 0) for this round
   no_replica_sellers = np.zeros((Nn,))
-  sp_data = deepcopy(data)
-  sp = LSP()
-  spr = LSPr()
-  (
-    sp_data, sp_x, _, _, sp_omega, sp_r, sp_rho, sp_U, obj, tc, sp_runtime
-  ) = solve_subproblem(
-    sp_data, ctx.agents, sp, ctx.solver_name, ctx.general_options, ctx.parallelism
-  )
-  with step_time.untimed():
-    log.debug("    sp: DONE (%s; obj = %s; runtime = %s)", tc["tot"], obj["tot"], sp_runtime["tot"])
+  if local_optimizer is None:
+    local_optimizer = Linear(LSP, restricted=LSPr)
+  sp_x, sp_omega, sp_r, sp_rho = local_optimizer.plan(ctx, data)
+  sp_data = local_optimizer.data
   it = 0
   stop_searching = False
   best_solution_so_far = None
@@ -155,10 +154,9 @@ def _solve_step(ctx, t: int, data: dict, *, options: dict) -> run_frame.StepResu
   while not stop_searching:
     with step_time.untimed():
       log.info("    it = %d", it)
-    capacity, residual_capacity, ell = compute_residual_capacity(
-      sp_x, y, sp_r, sp_data
-    )
-    blackboard = np.maximum(0.0, capacity - sp_x)
+    capacity, residual_capacity, ell = local_optimizer.capacity(sp_x, y, sp_r)
+    # by default (faas-magcaa-note) a seller still advertises what it has already sold
+    blackboard = residual_capacity if options.get("residual_blackboard") else np.maximum(0.0, capacity - sp_x)
     bids, memory_bids, n_auctions = define_bids(
       omega, blackboard, no_price, sp_data, ctx.neighborhood,
       no_replica_sellers, options, ctx.latency, fairness,
@@ -170,7 +168,9 @@ def _solve_step(ctx, t: int, data: dict, *, options: dict) -> run_frame.StepResu
     rmp_omega = np.zeros((Nn, Nf))
     if len(bids) > 0:
       auction_y = resolve_gcaa_round(bids, residual_capacity, y)
-      y += auction_y
+      winners = bids[auction_y[bids["i"], bids["j"], bids["f"]] > 0].drop_duplicates(["i", "j", "f"])
+      served, _ = local_optimizer.accept(winners, residual_capacity, y, first="utility")
+      y[served["i"], served["j"], served["f"]] += served["d"]
       for n in range(Nn):
         for f in range(Nf):
           rmp_omega[n,f] = y[n,:,f].sum()
@@ -182,21 +182,15 @@ def _solve_step(ctx, t: int, data: dict, *, options: dict) -> run_frame.StepResu
           raise RuntimeError(
             f"LSPr infeasible from fixed y assignments: {bad_nodes}"
           )
-      spr_sol, spr_obj, spr_tc, spr_runtime = compute_social_welfare(
-        spr, sp_data, ctx.agents, ctx.solver_name, ctx.general_options,
-        y, rmp_omega, ctx.parallelism
-      )
-      sp_x, _, _, _, sp_r, sp_rho = spr_sol
+      sp_x, sp_r, sp_rho, spr_obj = local_optimizer.settle(sp_x, y)
       for i in range(Nn):
         for f in range(Nf):
           omega[i,f] = sp_omega[i,f] - rmp_omega[i,f]
           if abs(omega[i,f]) < tolerance:
             omega[i,f] = 0.0
-    csol, cobj = run_frame.snapshot(
-      sp_data, Nn, Nf, sp_data, loadt, sp_x, sp_r, sp_rho,
-      None, y, None, None, None, None
-    )
     with step_time.untimed():
+      csol = local_optimizer.solution(sp_x, y, sp_r, sp_rho)
+      cobj = compute_centralized_objective(sp_data, csol["sp"]["x"], csol["sp"]["y"], csol["sp"]["z"])
       if spr_obj < best_cost_so_far or it == 0:
         best_cost_so_far = spr_obj
         best_solution_so_far = deepcopy(csol)
