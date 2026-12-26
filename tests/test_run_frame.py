@@ -200,6 +200,7 @@ def test_runner_failure_releases_pool_clock_and_log(tmp_path, monkeypatch):
   import sys
   import decentralized_diffusion
   import run_faasmacro
+  from local_optimizers import linear
   sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments" / "harmonization"))
   from capture_baseline import capture_config, instances
   root = logging.getLogger("dfaas")
@@ -209,7 +210,7 @@ def test_runner_failure_releases_pool_clock_and_log(tmp_path, monkeypatch):
     seen["pool"] = run_faasmacro._parallel_session.get()["pool"]
     raise RuntimeError("local solver failure")
 
-  monkeypatch.setattr(decentralized_diffusion, "compute_social_welfare", failing)
+  monkeypatch.setattr(linear, "compute_social_welfare", failing)
   config = capture_config(instances()[0], tmp_path / "failed", "faas-diffuse")
   with pytest.raises(RuntimeError, match="local solver failure"):
     decentralized_diffusion.run(config, 2, log_on_file=True, disable_plotting=True)

@@ -23,7 +23,7 @@ from utils import step_time  # noqa: E402
 BASELINE = Path(os.environ["RUNNER_BASELINE"]) if "RUNNER_BASELINE" in os.environ else None
 # registry name, module, obj.csv label, a module-level callable of the step (failure injection)
 CASES = [
-  ("faas-diffuse", "decentralized_diffusion", "FaaS-MADiG", "solve_subproblem"),
+  ("faas-diffuse", "decentralized_diffusion", "FaaS-MADiG", "check_stopping_criteria"),
   ("faas-powd", "decentralized_powerd", "FaaS-MAPoD", "sample_assignments"),
   ("faas-dual", "decentralized_dual", "FaaS-MALD", "solve_subproblem"),
   ("FaaS-MAFW", "decentralized_frankwolfe", "FaaS-MAFW", "solve_subproblem"),
@@ -33,10 +33,10 @@ CASES = [
   ("faas-br-o", "decentralized_bestresponse", "FaaS-MABR-O", "solve_subproblem"),
   ("FaaS-MAPG-S", "decentralized_potentialgame", "FaaS-MAPG-S", "solve_subproblem"),
   ("FaaS-MAPG-R", "decentralized_potentialgame", "FaaS-MAPG-R", "solve_subproblem"),
-  ("MADEA", "run_faasmadea", "FaaS-MADeA", "solve_subproblem"),
-  ("MADEA2", "run_faasmadea", "FaaS-MADeA", "solve_subproblem"),
-  ("MADEA2-b", "run_faasmadea", "FaaS-MADeA", "solve_subproblem"),
-  ("MADEA-PG", "run_faasmadea", "FaaS-MADeA-PG", "solve_subproblem"),
+  ("MADEA", "run_faasmadea", "FaaS-MADeA", "check_stopping_criteria"),
+  ("MADEA2", "run_faasmadea", "FaaS-MADeA", "check_stopping_criteria"),
+  ("MADEA2-b", "run_faasmadea", "FaaS-MADeA", "check_stopping_criteria"),
+  ("MADEA-PG", "run_faasmadea", "FaaS-MADeA-PG", "check_stopping_criteria"),
   ("MADEA-one-shot", "decentralized_auction", "FaaS-MADeA(1s)", "check_stopping_criteria"),
   ("MADEA2-one-shot", "decentralized_auction", "FaaS-MADeA(1s)", "check_stopping_criteria"),
   ("MADEA2-b-one-shot", "decentralized_auction", "FaaS-MADeA(1s)", "check_stopping_criteria"),

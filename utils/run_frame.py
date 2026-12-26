@@ -254,16 +254,22 @@ class Incumbent:
     return True
 
 
-def snapshot(data: dict, *args, **kwargs) -> tuple[dict, float]:
-  """Observer: combine the solution (combine_solutions arguments), check it, score it."""
-  from run_faasmacro import combine_solutions
+def score(data: dict, csol: dict) -> float:
+  """Observer: check a combined solution, score it."""
   from utils.centralized import check_feasibility
   from utils.faasmacro import compute_centralized_objective
   with step_time.untimed():
-    csol = combine_solutions(*args, **kwargs)
     sp = csol["sp"]
     objective = compute_centralized_objective(data, sp["x"], sp["y"], sp["z"])
     feasible, why = check_feasibility(sp["x"], sp["y"].sum(axis=1), sp["z"], sp["r"], sp["U"], data)
     if not feasible:
       raise RuntimeError(why)
-  return csol, objective
+  return objective
+
+
+def snapshot(data: dict, *args, **kwargs) -> tuple[dict, float]:
+  """Observer: combine the solution (combine_solutions arguments), check it, score it."""
+  from run_faasmacro import combine_solutions
+  with step_time.untimed():
+    csol = combine_solutions(*args, **kwargs)
+  return csol, score(data, csol)

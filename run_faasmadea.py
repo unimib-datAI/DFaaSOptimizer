@@ -2,12 +2,7 @@ from dataclasses import dataclass
 from functools import partial
 import logging
 
-from run_faasmacro import (
-  parallel_solver_run,
-  combine_solutions, 
-  compute_social_welfare,
-  solve_subproblem
-)
+from run_faasmacro import parallel_solver_run
 from utils.centralized import check_feasibility
 from utils.faasmacro import (
   compute_centralized_objective, 
@@ -16,6 +11,7 @@ from utils.faasmacro import (
 from utils.common import load_configuration
 from models.sp import LSP_detailed, LSP, LSP_fixedr, LSPr_x
 from models.model import PYO_VAR_TYPE
+from local_optimizers import LocalOptimizer
 
 from collections import deque
 import pyomo.environ as pyo
@@ -367,10 +363,13 @@ def evaluate_bids(
     residual_capacity: np.array = None,
     replica_value_per_mb: bool = False,
     congestion_weight: float = 0.0,
+    accept=None,
   ) -> np.array:
   """Seller-side evaluation. MADEA2 rules: ``replica_value_per_mb`` serves the
   pending bids by value per MB of a new replica when replicas start here;
-  ``congestion_weight`` raises the price by the offered demand left unserved."""
+  ``congestion_weight`` raises the price by the offered demand left unserved.
+  ``accept`` (LocalOptimizer.accept): each seller answers by itself what it serves
+  of its bids before replacing incumbents, instead of filling its free capacity."""
   from utils.compute_backend import record_operation
   record_operation('evaluate_bids','cpu',data[None]['Nn'][None],shape=list(blackboard.shape),
                    reason='ordered vendors update shared sender/receiver roles, including incumbent role release; per-vendor price writes stay at that boundary')
@@ -412,6 +411,7 @@ def evaluate_bids(
       Nf
     )
   y = np.zeros((Nn,Nn,Nf))
+  agreed = None if accept is None else last_y.copy()
   additional_replicas = np.zeros((Nn,Nf))
   rho = deepcopy(initial_rho)
   unique_potential_sellers = np.unique(potential_sellers)
@@ -421,20 +421,21 @@ def evaluate_bids(
       by = "b", ascending = False
     )
     bid_rows = all_bids_for_j.to_records(index=False)
-    remaining_capacities = None
-    if may_replace_existing_assignments:
-      remaining_capacities = residual_capacity[j,:].astype(int).copy()
-    else:
-      remaining_capacities = blackboard[j,:].astype(int).copy()
+    free_capacity = residual_capacity if may_replace_existing_assignments else blackboard
+    offered = all_bids_for_j["d"]
+    if accept is not None and len(all_bids_for_j) > 0:
+      served, free_capacity = accept(all_bids_for_j, free_capacity, agreed)
+      offered = served["d"]
+    remaining_capacities = free_capacity[j,:].astype(int).copy()
     all_min_b = all_bids_for_j.groupby("f")["b"].max()
     pending_bids = []
     # Fill free capacity first; keep each bid's unserved quantity for its function.
-    for bid in bid_rows:
+    for bid, most in zip(bid_rows, offered):
       i = int(bid["i"])
       f = int(bid["f"])
       if receiving[i,f] or sending[j,f]:
         continue
-      q = min(remaining_capacities[f], bid["d"])
+      q = min(remaining_capacities[f], most)
       if q > 0:
         y[i,j,f] += q
         remaining_capacities[f] -= q
@@ -495,6 +496,8 @@ def evaluate_bids(
         ).sum() > 1e-10
         if remaining_d <= 0:
           break
+    if agreed is not None:
+      agreed[:,j] += y[:,j]
     # compute utilization and update prices
     for f,b in all_min_b.items():
       u = (ell[j,f] + y[:,j,f].sum()) / total_capacity[j,f]
@@ -692,7 +695,7 @@ def run_madea_cycle(
     state: MadeaState, *, sp_x, sp_omega, sp_data, data, agents, loadt,
     neighborhood, latency, config, auction_options, parallelism,
     started_at, auction_time_limit=None, rules: dict | None = None,
-    memory_selector=None,
+    memory_selector=None, local_optimizer: LocalOptimizer | None = None,
   ) -> MadeaState:
   """Run the production MADEA loop to its actual stopping criterion.
 
@@ -701,6 +704,9 @@ def run_madea_cycle(
   PG callers may cap elapsed auction time without changing local solver options.
   ``rules`` (define_bids, evaluate_bids, start_additional_replicas): MADEA's by default.
   ``started_at``: step_time.now() at the start of the step (the logged wallclock).
+  ``local_optimizer``: the one that made the plan ``sp_x``. By default the linear one, for a
+  plan made by the caller with ``sp_data``, ``agents`` and ``parallelism``, used only for this
+  (``loadt`` is that of ``sp_data``).
   """
   rules = madea_rules(rules)
   Nn, Nf = sp_x.shape
@@ -713,7 +719,11 @@ def run_madea_cycle(
   max_iterations = config["max_iterations"]
   patience = config.get("patience", 1)
   verbose = config.get("verbose", 0)
-  spr = LSPr_x()
+  if local_optimizer is None:
+    from local_optimizers.linear import Linear  # it uses the functions of this module
+    local_optimizer = Linear(grow=rules["start_additional_replicas"], restricted=LSPr_x)
+    local_optimizer.start(sp_data, sp_x, agents, solver_name, general_solver_options, parallelism)
+  accept = local_optimizer.accept if local_optimizer.accept_grows else None
   u0 = np.ones((Nn, Nf)) * 0.8
   y, omega, p, fairness = state.y, state.omega, state.p, state.fairness
   sp_r, sp_rho = state.sp_r, state.sp_rho
@@ -732,7 +742,6 @@ def run_madea_cycle(
   stop_searching = False
   n_accepted_queue = deque(maxlen=patience)
   odev_queue = deque(maxlen=patience)
-  cached_welfare = None
   while not stop_searching:
     communication.begin_round(state.iterations + it)
     communication.announce(neighborhood, Nf)
@@ -742,9 +751,7 @@ def run_madea_cycle(
       log.info("    it = %s", it)
     # compute residual computational capacity
     s = step_time.now()
-    total_capacity, residual_capacity, ell = compute_residual_capacity(
-      sp_x, y, sp_r, sp_data
-    )
+    total_capacity, residual_capacity, ell = local_optimizer.capacity(sp_x, y, sp_r)
     blackboard = np.maximum(0.0, total_capacity - sp_x)
     e = step_time.now()
     with step_time.untimed():
@@ -797,10 +804,11 @@ def run_madea_cycle(
         auction_options,
         sp_rho,
         sp_r,
-        tentatively_start_replicas = (len(memory_candidates) == 0),
+        tentatively_start_replicas = (len(memory_candidates) == 0 and accept is None),
         it = it,
         may_replace_existing_assignments = True,
-        residual_capacity = residual_capacity
+        residual_capacity = residual_capacity,
+        accept = accept
       )
       rt = step_time.now() - s
       with step_time.untimed():
@@ -821,33 +829,8 @@ def run_madea_cycle(
           raise RuntimeError(
             f"LSPr infeasible from fixed y assignments: {bad_nodes}"
           )
-      # Data and local processing stay fixed within this cycle; only y changes.
-      if cached_welfare is not None and np.array_equal(y, cached_welfare[0]):
-        spr_sol, spr_obj, spr_tc = deepcopy(cached_welfare[1:])
-        spr_runtime = 0.0
-      else:
-        spr_sol, spr_obj, spr_tc, spr_runtime = compute_social_welfare(
-          spr,
-          sp_data,
-          agents,
-          solver_name,
-          general_solver_options,
-          y,
-          rmp_omega,
-          parallelism,
-          sp_x
-        )
-        # Retry unfinished solves; keep replicas separate from later mutations.
-        cached_welfare = (
-          y.copy(), deepcopy(spr_sol), spr_obj, spr_tc,
-        ) if set(str(spr_tc).split("-")) == {"optimal"} else None
-      with step_time.untimed():
-        log.debug(
-          "        solve 'restricted problem': DONE (%s; obj: %s; runtime = %s)",
-          spr_tc, spr_obj, spr_runtime,
-        )
+      sp_x, sp_r, sp_rho, spr_obj = local_optimizer.settle(sp_x, y)
       # -- update solution
-      _, _, _, _, sp_r, sp_rho = spr_sol
       for i in range(Nn):
         for f in range(Nf):
           omega[i,f] = sp_omega[i,f] - rmp_omega[i,f]
@@ -873,9 +856,7 @@ def run_madea_cycle(
       communication.requests('memory_request', memory_bids)
       # tentatively start additional replicas
       s = step_time.now()
-      additional_replicas, sp_rho = rules["start_additional_replicas"](
-        memory_bids, sp_r, sp_data, sp_rho
-      )
+      additional_replicas, sp_rho = local_optimizer.grow(memory_bids, sp_r, sp_rho)
       sp_r += additional_replicas
       e = step_time.now()
       with step_time.untimed():
@@ -886,11 +867,7 @@ def run_madea_cycle(
           )
     with step_time.untimed():
       # merge solutions and compute the centralized objective value
-      csol = combine_solutions(
-        Nn, Nf, sp_data, loadt,
-        sp_x, sp_r, sp_rho,
-        None, y, None, None, None, None
-      )
+      csol = local_optimizer.solution(sp_x, y, sp_r, sp_rho)
       cobj = compute_centralized_objective(
         sp_data, csol["sp"]["x"], csol["sp"]["y"], csol["sp"]["z"]
       )
@@ -971,47 +948,51 @@ def run(
     disable_plotting: bool = False,
     *, refine_welfare: bool = False, rules: dict | None = None,
     detailed_init: bool = False, selective_memory: bool = False,
+    local_optimizer: LocalOptimizer | None = None, name: str = "MADEA",
   ):
+  """``local_optimizer``: how each node decides (local_optimizers), by default the linear problems,
+  with the other options. It replaces the rule start_additional_replicas with its ``grow``, and
+  ends the name of the method, that starts with ``name``."""
+  if local_optimizer is not None and (refine_welfare or detailed_init or selective_memory):
+    raise ValueError("local_optimizer excludes refine_welfare, detailed_init and selective_memory")
   if config.get('communication_metrics', False) and (refine_welfare or rules is not None):
     raise ValueError('communication metrics unsupported for refinement or custom rules')
   if selective_memory:
     detailed_init = True
-  method = "MADEA-selective" if selective_memory else "MADEA-detailed"
-  if detailed_init:
+  method = "FaaS-MADeA-PG" if refine_welfare else "FaaS-MADeA"
+  if detailed_init or local_optimizer is not None:
     if "opt_solution_folder" in config:
-      raise ValueError("LSP_detailed initialization does not support opt_solution_folder")
-    config = {**config, "algorithm": method, "local_reference": "LSP_detailed"}
+      raise ValueError("this local optimizer does not support opt_solution_folder")
+    variant = "selective" if selective_memory else "detailed" if detailed_init else local_optimizer.name
+    method = f"{name}-{variant}"
+    config = {**config, "algorithm": method,
+              "local_reference": "LSP_detailed" if detailed_init else local_optimizer.name}
   if selective_memory:
     config = {**config, "memory_requests": "selective"}
   refinement = []  # refinement.csv rows of the whole run (PG)
   folder = run_frame.run(
     config, parallelism, log_on_file=log_on_file, disable_plotting=disable_plotting,
-    method=method if detailed_init else "FaaS-MADeA-PG" if refine_welfare else "FaaS-MADeA", outputs=run_frame.LSP_OUTPUTS,
+    method=method, outputs=run_frame.LSP_OUTPUTS,
     solve_step=partial(_solve_step, rules=rules, detailed_init=detailed_init, selective_memory=selective_memory,
-                       refinement=refinement if refine_welfare else None),
+                       refinement=refinement if refine_welfare else None, local_optimizer=local_optimizer),
   )
   if refine_welfare:
     pd.DataFrame(refinement).to_csv(os.path.join(folder, "refinement.csv"), index=False)
   return folder
 
 
-def _solve_step(ctx, t: int, data: dict, *, rules, refinement, detailed_init=False, selective_memory=False) -> run_frame.StepResult:
+def _solve_step(ctx, t: int, data: dict, *, rules, refinement, detailed_init=False, selective_memory=False,
+                local_optimizer: LocalOptimizer | None = None) -> run_frame.StepResult:
   """Local planning, one MADEA cycle and, with ``refinement`` (PG), the bounded
   potential-game refinement of the centralized incumbent."""
   Nn, Nf = ctx.Nn, ctx.Nf
   started_at = step_time.now()
-  fixed = ctx.reference is not None
-  sp_data = ctx.step_data(data, t)
-  sp = LSP_detailed() if detailed_init else LSP_fixedr() if fixed else LSP()
-  (
-    sp_data, sp_x, _, _, sp_omega, sp_r, sp_rho, sp_U, obj, tc, sp_runtime
-  ) = solve_subproblem(
-    sp_data, ctx.agents, sp, ctx.solver_name, ctx.general_options, ctx.parallelism
-  )
-  with step_time.untimed():
-    if log.isEnabledFor(logging.DEBUG):
-      log.debug("    sp: DONE (%s; obj = %s; x = %s; runtime = %s)",
-                tc["tot"], obj["tot"], sp_x.tolist(), sp_runtime["tot"])
+  if local_optimizer is None:
+    from local_optimizers.linear import Linear  # it uses the functions of this module
+    problem = LSP_detailed if detailed_init else LSP if ctx.reference is None else LSP_fixedr
+    local_optimizer = Linear(problem, madea_rules(rules)["start_additional_replicas"], LSPr_x)
+  sp_x, sp_omega, sp_r, sp_rho = local_optimizer.plan(ctx, ctx.step_data(data, t))
+  sp_data = local_optimizer.data
   state = MadeaState(
     y=np.zeros((Nn, Nn, Nf)), omega=deepcopy(sp_omega),
     p=np.zeros((Nn, Nf)), fairness=np.zeros((Nn, Nf)),
@@ -1022,7 +1003,7 @@ def _solve_step(ctx, t: int, data: dict, *, rules, refinement, detailed_init=Fal
     agents=ctx.agents, loadt=data[None]["incoming_load"], neighborhood=ctx.neighborhood,
     latency=ctx.latency, config=ctx.config, auction_options=ctx.solver_options["auction"],
     parallelism=ctx.parallelism, started_at=started_at, rules=rules,
-    memory_selector=SelectiveMemory() if selective_memory else None,
+    memory_selector=SelectiveMemory() if selective_memory else None, local_optimizer=local_optimizer,
   )
   if refinement is not None:
     from madea_pg import refine_solution

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from models.sp import LSP, LSPr, LSPr_x
+from models.sp import LSP, LSPr_x
 from run_faasmacro import cache_fixed_welfare, combine_solutions, compute_social_welfare, solve_subproblem
 from run_faasmadea import compute_residual_capacity, start_additional_replicas
 from utils import run_log, step_time
@@ -15,24 +15,32 @@ class Linear:
   """``problem`` makes the plan of each node, ``grow`` is the rule that adds replicas, ``restricted``
   the problem of each round: the replicas (``LSPr_x``), or also the traffic a node keeps (``LSPr``)."""
 
+  accept_grows = False
+
   def __init__(self, problem=LSP, grow=start_additional_replicas, restricted=LSPr_x):
     self._problem, self._add_replicas, self._restricted = problem(), grow, restricted
     self.name = self._problem.name
 
   def plan(self, ctx, data):
-    self.data, x, _, _, omega, r, rho, _, cost, condition, runtime = solve_subproblem(
+    data, x, _, _, omega, r, rho, _, cost, condition, runtime = solve_subproblem(
       deepcopy(data), ctx.agents, self._problem, ctx.solver_name, ctx.general_options, ctx.parallelism)
-    restricted, fixed = self._restricted(), () if self._restricted is LSPr else (x,)
-
-    def welfare(y, sold):
-      return compute_social_welfare(
-        restricted, self.data, ctx.agents, ctx.solver_name, ctx.general_options, y, sold, ctx.parallelism, *fixed)
-
-    # GCAA solves LSPr in every round, also if nothing was sold: its measured times count it
-    self._welfare = cache_fixed_welfare(welfare) if fixed else welfare
+    self.start(data, x, ctx.agents, ctx.solver_name, ctx.general_options, ctx.parallelism)
     with step_time.untimed():
       log.debug("    sp: DONE  (%s; obj = %s; runtime = %s)", condition["tot"], cost["tot"], runtime["tot"])
     return x, omega, r, rho
+
+  def start(self, data, x, agents, solver_name, options, parallelism):
+    """The rounds after a plan, also one made elsewhere: ``x`` is the traffic each node keeps."""
+    self.data = data
+    restricted = self._restricted()
+    self._keeps = isinstance(restricted, LSPr_x)
+    fixed = (x,) if self._keeps else ()
+
+    def welfare(y, sold):
+      return compute_social_welfare(restricted, data, agents, solver_name, options, y, sold, parallelism, *fixed)
+
+    # with LSPr GCAA and diffusion solve every round, also if nothing was sold: their measured times count it
+    self._welfare = cache_fixed_welfare(welfare) if self._keeps else welfare
 
   def capacity(self, x, y, r):
     return compute_residual_capacity(x, y, r, self.data)
@@ -45,7 +53,7 @@ class Linear:
     (kept, *_, r, rho), cost, condition, runtime = self._welfare(y, y.sum(axis=1))
     with step_time.untimed():
       log.debug("        solve 'restricted problem': DONE (%s; obj: %s; runtime = %s)", condition, cost, runtime)
-    return kept if self._restricted is LSPr else x, r, rho, cost
+    return x if self._keeps else kept, r, rho, cost
 
   def grow(self, requests, r, rho):
     return self._add_replicas(requests, r, self.data, rho)

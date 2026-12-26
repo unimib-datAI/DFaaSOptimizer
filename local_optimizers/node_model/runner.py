@@ -14,9 +14,13 @@ from pathlib import Path
 import pandas as pd
 
 import decentralized_auction
+import decentralized_diffusion
 import decentralized_gcaa
 import decentralized_greedy_rr
+import decentralized_powerd
 import hierarchical_auction.runner
+import madea2
+import run_faasmadea
 from hierarchical_auction.iterative_engine import IterativeHierarchicalAuctionEngine
 from local_optimizers.node_model.instance import SETTINGS, load_nodes
 from local_optimizers.node_model.node_plan import node_plan
@@ -29,6 +33,11 @@ ALGORITHMS = {
   "gcaa": decentralized_gcaa.run,
   "hierarchical-one-shot": partial(
     hierarchical_auction.runner.run, engine_class=IterativeHierarchicalAuctionEngine),
+  "madea": run_faasmadea.run,
+  "madea2": madea2.run,
+  "madea2-b": madea2.run_b,
+  "diffusion": decentralized_diffusion.run,
+  "power-of-d": decentralized_powerd.run,
 }
 
 

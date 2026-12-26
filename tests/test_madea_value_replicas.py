@@ -45,7 +45,7 @@ def test_rules_are_passed_to_the_unmodified_runner(monkeypatch):
   original = run_faasmadea.define_bids
   seen = {}
 
-  def fake_run(config, parallelism, log_on_file=False, disable_plotting=False, *, rules=None):
+  def fake_run(config, parallelism, log_on_file=False, disable_plotting=False, *, rules=None, **_):
     seen["inside"], seen["rules"] = run_faasmadea.define_bids, rules
     raise RuntimeError("stop")
 

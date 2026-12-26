@@ -1,4 +1,5 @@
 """The algorithms with another local optimizer (local_optimizers), and the model of the real node."""
+import itertools
 import json
 import os
 import random
@@ -17,7 +18,10 @@ sys.path[:0] = [str(ROOT / "experiments" / "harmonization"), str(ROOT)]
 
 import decentralized_auction  # noqa: E402
 import decentralized_gcaa  # noqa: E402
+import decentralized_diffusion  # noqa: E402
 import decentralized_greedy_rr  # noqa: E402
+import decentralized_powerd  # noqa: E402
+import madea2  # noqa: E402
 import run_faasmacro  # noqa: E402
 import run_faasmadea  # noqa: E402
 from capture_baseline import config_for  # noqa: E402
@@ -25,14 +29,27 @@ from hierarchical_auction import runner as hierarchical  # noqa: E402
 from hierarchical_auction.iterative_engine import IterativeHierarchicalAuctionEngine  # noqa: E402
 from local_optimizers.linear import Linear  # noqa: E402
 from local_optimizers.node_model import runner  # noqa: E402
+from local_optimizers.node_model.benefit import random_federation  # noqa: E402
 from local_optimizers.node_model.instance import write_instance  # noqa: E402
 from local_optimizers.node_model.optimizer import NodeModel  # noqa: E402
 from models.sp import LSP, LSP_detailed, LSPr  # noqa: E402
 from remote_experiments.instances import load_materialized_instance  # noqa: E402
-from utils import communication  # noqa: E402
+from utils import communication, step_time  # noqa: E402
 
 DATA = ROOT / "tests" / "data" / "harmonization"
 INSTANCES = sorted(p for p in DATA.iterdir() if (p / "metadata.json").exists())
+
+
+class Announced(Linear):
+  """In MADEA and diffusion a seller with this optimizer sells only what it announced, like ``LegacyNodes``:
+  whole requests, and it opens replicas for the buyers that ask for them, never inside the auction."""
+
+  accept_grows = True
+
+  def accept(self, requests, spare, y, first=None):
+    return requests, np.floor(spare)
+
+
 # each algorithm with the linear optimizer that starts from LSP_detailed and keeps that local traffic
 ALGORITHMS = {
   "one-shot": (decentralized_auction.run, {"detailed_init": True}),
@@ -40,7 +57,14 @@ ALGORITHMS = {
   "hierarchical-one-shot": (
     partial(hierarchical.run, engine_class=IterativeHierarchicalAuctionEngine), {"detailed_init": True}),
   "gcaa": (decentralized_gcaa.run, {"local_optimizer": Linear(LSP_detailed)}),
+  "madea": (run_faasmadea.run, {"local_optimizer": Announced(LSP_detailed)}),
+  "madea2": (madea2.run, {"local_optimizer": Announced(LSP_detailed, madea2.start_replicas_by_value)}),
+  "diffusion": (decentralized_diffusion.run, {"local_optimizer": Announced(LSP_detailed)}),
+  "power-of-d": (decentralized_powerd.run, {"local_optimizer": Announced(LSP_detailed)}),
 }
+SIMULATOR = os.environ.get("NANOFAAS_SIM")
+needs_simulator = pytest.mark.skipif(
+  not SIMULATOR, reason="NANOFAAS_SIM: path of nanofaas-sim, from nanofaas-simulator-rust")
 every_algorithm = pytest.mark.parametrize("algorithm", ALGORITHMS)
 
 
@@ -100,8 +124,13 @@ class LegacyNodes:
         state[name]["sold"] = sold
       # Greedy-RR never gives back the replicas it opened
       return self._answer(n, state, replicas if self.algorithm == "greedy-rr" else self._enough(n, state))
-    asked = [(i, n, f) for f, name in enumerate(self.names)
-             for i in range(step["grow"]["requests"][name])]
+    if "offers" in step["grow"]:
+      asked = [(0, n, self.names.index(name), d, v) for name, d, v in step["grow"]["offers"]]
+      rule = madea2.start_replicas_by_value
+    else:
+      asked = [(i, n, f) for f, name in enumerate(self.names)
+               for i in range(step["grow"]["requests"][name])]
+      rule = run_faasmadea.start_additional_replicas
     r, rho = np.zeros((n + 1, len(self.names))), np.zeros(n + 1)
     r[n] = replicas
     rho[n] = self._free(n, replicas)
@@ -109,8 +138,8 @@ class LegacyNodes:
       more, _ = decentralized_greedy_rr.allocate_memory.__wrapped__(
         asked, r, rho, np.zeros(r.shape, bool), self.data)
     else:
-      more, _ = run_faasmadea.start_additional_replicas.__wrapped__(
-        pd.DataFrame(asked, columns=["i", "j", "f"]), r, self.data, rho)
+      columns = ["i", "j", "f", "d", "v"][:len(asked[0])]
+      more, _ = rule.__wrapped__(pd.DataFrame(asked, columns=columns), r, self.data, rho)
     return self._answer(n, state, [int(a + b) for a, b in zip(replicas, more[n])])
 
 
@@ -123,7 +152,11 @@ class OldFormula(NodeModel):
 
   def plan(self, ctx, data):
     self.call = LegacyNodes(ctx, data, self.algorithm)
-    return super().plan(ctx, data)
+    answer = super().plan(ctx, data)
+    # Diffusion asks for places only where a replica fits; these nodes check their memory by themselves.
+    memory = dict.fromkeys(data[None]["memory_capacity"], np.inf)
+    self.data = {None: {**data[None], "memory_capacity": memory}}
+    return answer
 
 
 def run_old_formula(config, algorithm, count):
@@ -182,7 +215,8 @@ def test_prices_and_schedules_are_the_same(options, tmp_path):
 def test_the_name_of_the_optimizer_ends_the_name_of_the_method(algorithm, tmp_path):
   config = config_for(INSTANCES[0], tmp_path, steps=1)
   folder = run_old_formula(config, algorithm, functions_of(INSTANCES[0]))
-  names = {"one-shot": "MADEA-one-shot", "greedy-rr": "Greedy-RR", "gcaa": "FaaS-MAGCAA"}
+  names = {"one-shot": "MADEA-one-shot", "greedy-rr": "Greedy-RR", "gcaa": "FaaS-MAGCAA", "madea": "MADEA",
+           "madea2": "MADEA2", "diffusion": "FaaS-MADiG", "power-of-d": "FaaS-MAPoD"}
   method = names.get(algorithm, algorithm) + "-old-formula"
   assert list(pd.read_csv(folder / "obj.csv").columns) == [method]
   saved = json.loads((folder / "config.json").read_text())
@@ -194,6 +228,8 @@ def test_the_name_of_the_optimizer_ends_the_name_of_the_method(algorithm, tmp_pa
   (decentralized_auction, {"rules": {}}), (decentralized_auction, {"detailed_init": True}),
   (decentralized_auction, {"selective_memory": True}), (decentralized_auction, {"refine_welfare": True}),
   (hierarchical, {"detailed_init": True}), (hierarchical, {"refine_welfare": True}),
+  (run_faasmadea, {"detailed_init": True}), (run_faasmadea, {"selective_memory": True}),
+  (run_faasmadea, {"refine_welfare": True}),
 ], ids=lambda value: next(iter(value)) if isinstance(value, dict) else value.__name__.split(".")[0])
 def test_linear_options_and_a_local_optimizer_are_an_error(module, options, tmp_path):
   config = config_for(INSTANCES[0], tmp_path / "out", steps=1)
@@ -286,6 +322,22 @@ def test_the_auction_goes_on_from_the_last_answers(tmp_path):
   assert_same_decisions(folder, run_linear(config_for(INSTANCES[0], tmp_path / "b", steps=1), "one-shot"))
 
 
+@pytest.mark.parametrize("run, rule", [
+  (run_faasmadea.run, run_faasmadea.start_additional_replicas), (madea2.run, madea2.start_replicas_by_value),
+], ids=["madea", "madea2"])
+def test_madea_goes_on_from_the_last_answers(run, rule, tmp_path):
+  """Without an optimizer it has the linear one, with its own rule for the replicas."""
+  opened = 0
+  for seed in range(4):
+    witness = Witness(LSP, rule)
+    folder = Path(run(hard_config(random_nodes(seed), seed, tmp_path / f"a{seed}"), 0, True, True, local_optimizer=witness))
+    expected = Path(run(hard_config(random_nodes(seed), seed, tmp_path / f"b{seed}"), 0, True, True))
+    assert_same_decisions(folder, expected)
+    assert list(pd.read_csv(expected / "obj.csv").columns) == ["FaaS-MADeA"]
+    opened += witness.opened
+  assert opened > 0
+
+
 class GcaaWitness(Witness):
   """A seller hears one request at a time for each function, from the most useful."""
 
@@ -327,6 +379,66 @@ def test_gcaa_buyers_can_see_the_capacity_really_left(tmp_path):
   (value, ending), (better, sooner) = outcome(), outcome(residual_blackboard=True)
   assert ending.startswith("max iterations reached") and not sooner.startswith("max iterations reached")
   assert better > value
+
+
+class DiffusionWitness(GcaaWitness):
+  """Each seller hears its requests from the most useful, if it answers by itself."""
+
+  def accept(self, requests, spare, y, first=None):
+    self.check(self.x, y, self.r)
+    utility = requests["utility"].to_numpy()
+    assert first is None and (np.diff(utility) <= 0).all()
+    self.sales += int((np.diff(utility) < 0).any())
+    return requests, np.floor(spare)
+
+
+@pytest.mark.parametrize("sellers_answer", [False, True])
+def test_diffusion_goes_on_from_the_last_answers(sellers_answer, tmp_path):
+  """Like GCAA, after each round it decides again what the nodes keep."""
+  witness = DiffusionWitness(LSP, restricted=LSPr)
+  witness.accept_grows, witness.sales, witness.taken_back = sellers_answer, 0, 0
+
+  def config(name):
+    config = hard_config(random_nodes(0), 0, tmp_path / name)
+    config["solver_options"]["diffusion"]["residual_blackboard"] = False  # the default of the original method
+    return config
+
+  folder = Path(decentralized_diffusion.run(config("a"), 0, True, True, local_optimizer=witness))
+  assert witness.taken_back > 0
+  if sellers_answer:
+    assert witness.sales > 0
+  else:
+    expected = Path(decentralized_diffusion.run(config("b"), 0, True, True))
+    assert_same_decisions(folder, expected)
+    assert list(pd.read_csv(expected / "obj.csv").columns) == ["FaaS-MADiG"]
+
+
+class Reluctant(Announced):
+  """After one request, the sellers serve no other until somebody asks them for places."""
+  asked, sold = False, 0
+
+  def accept(self, requests, spare, y, first=None):
+    if self.asked:
+      self.sold += requests["d"].sum()
+      return requests, np.floor(spare)
+    return requests.assign(d=[float(not y.any()), *[0.0] * (len(requests) - 1)]), np.floor(spare)
+
+  def grow(self, requests, r, rho):
+    self.asked = True
+    return super().grow(requests, r, rho)
+
+
+def test_diffusion_uses_the_places_obtained_after_many_rounds_without_sales(tmp_path):
+  """The buyers see enough capacity: they ask for places only after ``patience`` rounds."""
+  nodes = random_nodes(0)
+  for n, machine in enumerate(nodes["nodes"]):
+    machine["ram_bytes"] = 4_000_000_000 if n else 100_000_000
+    machine["load"] = {name: [1 if n else 8] for name in machine["load"]}
+  config, sellers = config_of(nodes, tmp_path), Reluctant(LSP)
+  folder = Path(decentralized_diffusion.run(config, 0, True, True, local_optimizer=sellers))
+  ending = pd.read_csv(folder / "termination_condition.csv").iloc[0, -1]
+  assert sellers.sold > 0, ending
+  assert f"best it: {config['patience'] + 1};" in ending
 
 
 class HierarchicalWitness(Witness):
@@ -535,6 +647,228 @@ def test_a_seller_starts_from_the_best_offer_or_follows_the_order(first, order, 
   assert spare[:, 0].tolist() == [3, 3, 4, 3]  # it may give more than it announced
 
 
+def test_a_buyer_can_be_outbid():
+  """The seller serves the same traffic: only the buyers choose again."""
+  model, asked = small_market(4, accepted=[2])
+  x, y = np.ones((4, 1)), np.zeros((4, 4, 1))
+  model.accept(pd.DataFrame({"i": [1], "j": [2], "f": [0], "d": [2]}), np.full((4, 1), 3.0), y)
+  y[1, 2, 0] = 2
+  model.settle(x, y)
+  asked.clear()
+  y[1, 2, 0], y[3, 2, 0] = 0, 2
+  model.settle(x, y)
+  assert [(n, step["settle"]["sold"]["f0"]) for n, step in asked] == [(1, 0), (3, 2)]
+
+
+def test_a_seller_can_be_asked_inside_a_phase_of_the_algorithm(monkeypatch):
+  """MADEA asks one seller at a time, in the task of that seller: its time counts once."""
+  now = [0.0]
+  monkeypatch.setattr(step_time, "perf_counter", lambda: now[0])
+  model, _ = small_market(4, accepted=[2])
+  answer = model.call
+
+  def slow(*question):
+    now[0] += 5.0
+    return answer(*question)
+
+  model.call = slow
+  clock = step_time.start_step()
+  with step_time.parallel_phase():
+    for j in step_time.timed([2, 0]):
+      requests = pd.DataFrame({"i": [j + 1], "j": [j], "f": [0], "d": [2]})
+      model.accept(requests, np.full((4, 1), 3.0), np.zeros((4, 4, 1)))
+  row = step_time.end_step(clock)
+  assert (row["wall_s"], row["algorithm_s"]) == (10.0, 5.0)
+
+
+@needs_simulator
+@pytest.mark.parametrize("seed", [0, 4])
+@pytest.mark.parametrize("algorithm", ["diffusion", "power-of-d"])
+def test_diffusion_ends_when_nothing_improves(algorithm, seed, tmp_path):
+  """A node has almost always some memory left, that can be useless: its neighbours would ask forever.
+  In the first case a node also opens places that nobody uses."""
+  method = partial(runner.run, algorithm=ALGORITHMS[algorithm][0])
+  out, (step,) = run_nodes(random_federation(seed, 5, "random"), tmp_path, runner=method)
+  ending = pd.read_csv(out / "termination_condition.csv").iloc[0, -1]
+  assert not ending.startswith("max iterations reached") and step["rounds"] < 40
+
+
+class Refuses:
+  """A seller that announces 5 and serves ``limits``, best offer first."""
+
+  def __init__(self, *limits):
+    self.limits, self.asked = limits, []
+
+  def __call__(self, bids, spare, y):
+    self.asked.append((bids["i"].tolist(), y.copy()))
+    return bids.assign(d=self.limits[:len(bids)]), spare
+
+
+def outbid(accept, b, d=(4, 3), y=None):
+  """Buyers 0 and 1 make offers to seller 3, that serves 6 requests of buyer 2 already."""
+  y = np.zeros((4, 4, 1)) if y is None else y
+  y[2, 3, 0] = 6
+  data = {None: {"Nn": {None: 4}, "Nf": {None: 1}}}
+  spare = np.array([[0.0], [0.0], [0.0], [5.0]])
+  bids = pd.DataFrame({"i": [0, 1], "j": 3, "f": 0, "d": d, "b": b})
+  p = np.zeros((4, 1))
+  p[3] = 0.5
+  new, prices, more, _ = run_faasmadea.evaluate_bids(
+    bids, spare + 6, data, y, y.sum(axis=0), p, spare + 6, np.zeros((4, 1)), {"eta": 0.0, "zeta": 0.0},
+    residual_capacity=spare, accept=accept)
+  assert not more.any()
+  return new[:, 3, 0].tolist(), prices[3, 0]
+
+
+def test_what_a_seller_refuses_can_replace_a_lower_offer():
+  """It announced 5 and serves 1 and 2: the rest of an offer above the price takes the place of buyer 2."""
+  sellers = Refuses(1, 2)
+  assert outbid(sellers, b=[0.4, 0.9]) == ([2, 3, -2, 0], 0.4)
+  (order, y), = sellers.asked
+  assert order == [1, 0] and y[2, 3, 0] == 6
+  # an offer that is not above the price gets only what the seller has free
+  assert outbid(Refuses(0, 0), b=[0.5, 0.4]) == ([0, 0, 0, 0], 0.5)
+  assert outbid(Refuses(0, 0), b=[0.6, 0.4]) == ([4, 0, -4, 0], 0.6)
+
+
+def reassign(offers, last=2.0, free=5.0, d=(4, 3), beta=(0.9, 0.5, 0.4)):
+  """Buyers 0 and 1 ask seller 3, that has ``free`` and serves ``last`` requests of buyer 2 already."""
+  y = np.zeros((4, 4, 1))
+  y[2, 3, 0] = last
+  data = {None: {"Nn": {None: 4}, "Nf": {None: 1},
+                 "beta": {(i + 1, j + 1, 1): (*beta, 0.0)[i] for i in range(4) for j in range(4)}}}
+  bids = pd.DataFrame({"i": [1, 0], "j": 3, "f": 0, "d": d[::-1], "utility": [beta[1], beta[0]]})
+  spare = np.array([[0.0], [0.0], [0.0], [free]])
+  new, more, _ = decentralized_diffusion.evaluate_assignments(
+    bids, spare, data, y.sum(axis=0), np.zeros((4, 1)), np.zeros(4), False, last_y=y,
+    offers=None if offers is None else bids.assign(d=offers[::-1]))
+  assert not more.any()
+  return new[:, 3, 0].tolist()
+
+
+def test_in_diffusion_what_a_seller_refuses_can_replace_a_less_useful_request():
+  assert reassign(None) == [4, 3, -2, 0]
+  # it announced 5 and serves 1 and 2: the buyer that gains more takes the place of buyer 2
+  assert reassign((1, 2)) == [3, 2, -2, 0]
+  assert reassign((1, 2), last=9.0) == [4, 3, -4, 0]
+  assert reassign((1, 2), beta=(0.4, 0.5, 0.4)) == [1, 3, -1, 0]
+  # it raised its concurrency and serves more than it announced
+  assert reassign((4, 3), free=7.0, beta=(0.4, 0.3, 0.4)) == [4, 3, 0, 0]
+
+
+def test_a_buyer_can_obtain_what_is_free_and_what_less_useful_requests_have():
+  """Seller 3 has 1 free and serves 2 requests of buyer 0, 4 of buyer 1 and 8 of buyer 2."""
+  y = np.zeros((5, 5, 1))
+  y[:3, 3, 0] = 2, 4, 8
+  beta = (0.9, 0.5, 0.4, 0.0, 0.5)
+  data = {None: {"beta": {(i + 1, j + 1, 1): beta[i] for i in range(5) for j in range(5)}}}
+  free = np.array([[0.0], [0.0], [0.0], [1.0], [7.0]])
+
+  def room(**weights):
+    options = {"latency_weight": 0.0, "fairness_weight": 0.0, **weights}
+    latency, fairness = np.zeros((5, 5)), np.zeros((5, 1))
+    latency[2, 3], fairness[1, 0] = -1.0, -1.0
+    return decentralized_diffusion.obtainable(free, y, data, np.ones((5, 5)), options, latency, fairness)
+
+  # equal requests do not replace each other, and nobody replaces its own
+  assert room()[:, 3, 0].tolist() == [13, 9, 1, 1, 9]
+  assert room()[:, 4, 0].tolist() == [7] * 5
+  # latency and fairness count as in the choice of the seller
+  assert room(latency_weight=1.0)[:, 3, 0].tolist() == [5, 1, 7, 1, 1]
+  assert room(fairness_weight=1.0)[:, 3, 0].tolist() == [9, 11, 1, 1, 9]
+
+
+@pytest.mark.parametrize("assign", [
+  partial(decentralized_diffusion.define_assignments, force_memory_bids=False),
+  partial(decentralized_powerd.sample_assignments, force_memory_bids=False, rng=np.random.default_rng(0)),
+], ids=["diffusion", "power-of-d"])
+def test_each_buyer_asks_for_what_it_can_obtain(assign):
+  """Seller 2 has room for buyer 1 only, seller 3 for buyer 0 only."""
+  shown = np.zeros((4, 4, 1))
+  shown[1, 2, 0], shown[0, 3, 0] = 5, 7
+  pairs = [(i, j, 1) for i in range(1, 5) for j in range(1, 5)]
+  data = {None: {"beta": dict.fromkeys(pairs, 0.9), "gamma": {(i, 1): 0.0 for i in range(1, 5)},
+                 "memory_requirement": {1: 100}}}
+  neighbours = np.zeros((4, 4))
+  neighbours[:2, 2:] = neighbours[2:, :2] = 1
+  bids, _, _ = assign(np.array([[3.0], [4.0], [0.0], [0.0]]), shown, data, neighbours, np.zeros(4),
+                      {"latency_weight": 0.0, "fairness_weight": 0.0, "d": 2}, np.zeros((4, 4)), np.zeros((4, 1)))
+  assert bids[["i", "j", "d"]].to_numpy().tolist() == [[0, 3, 3], [1, 2, 4]]
+
+
+@pytest.mark.parametrize("module, method", [(decentralized_diffusion, "diffusion"), (decentralized_powerd, "powerd")],
+                         ids=["diffusion", "power-of-d"])
+def test_a_buyer_leaves_a_full_neighbour(module, method, tmp_path):
+  """Two buyers prefer the same seller, worth the same: with the option the second goes to the other one,
+  otherwise it insists until the last round. As in GCAA it is off by default: earlier results do not change."""
+  nodes = random_nodes(0)
+  template, functions = nodes["nodes"][0], {"f0": {**nodes["functions"]["f0"], "beta": 0.9}}
+  nodes["functions"] = functions
+  nodes["nodes"] = [{**template, "cpus": 4, "physical_cores": 2, "ram_bytes": ram, "load": {"f0": [load]}, "neighbours": near}
+                    for ram, load, near in ((100_000_000, 40, [2, 3]), (100_000_000, 40, [2, 3]),
+                                            (150_000_000, 1, [0, 1]), (400_000_000, 1, [0, 1]))]
+
+  def outcome(local_optimizer=None, **option):
+    config = config_of(nodes, tmp_path / str(next(run)))
+    config["solver_options"][method].update(option)
+    folder = Path(module.run(config, 0, True, True, local_optimizer=local_optimizer))
+    return pd.read_csv(folder / "obj.csv").iloc[0, 0], pd.read_csv(folder / "termination_condition.csv").iloc[0, -1]
+
+  run, linear = itertools.count(), Linear(LSP, restricted=LSPr)
+  (value, ending), (better, sooner) = outcome(), outcome(residual_blackboard=True)
+  assert better > 1.1 * value
+  assert ending.startswith("max iterations reached") and not sooner.startswith("max iterations reached")
+  # an optimizer of the caller has no earlier results: there the default is the other one
+  assert outcome(linear)[0] == better and outcome(linear, residual_blackboard=False)[0] == value
+
+
+def test_a_seller_knows_what_the_sellers_before_it_agreed():
+  """Seller 1 gives the place of buyer 2 to buyer 3, that from now on cannot serve that function."""
+  asked = []
+
+  def accept(bids, spare, y):
+    asked.append((int(bids["j"].iloc[0]), y.copy()))
+    return bids.assign(d=0), spare
+
+  y = np.zeros((4, 4, 1))
+  y[2, 1, 0] = 2
+  spare = np.array([[0.0], [1.0], [0.0], [1.0]])
+  bids = pd.DataFrame({"i": [3, 0], "j": [1, 3], "f": 0, "d": [2, 1], "b": [0.9, 0.9]})
+  new, *_ = run_faasmadea.evaluate_bids(
+    bids, spare + 2, {None: {"Nn": {None: 4}, "Nf": {None: 1}}}, y, y.sum(axis=0), np.zeros((4, 1)), spare + 2,
+    np.zeros((4, 1)), {"eta": 0.0, "zeta": 0.0}, residual_capacity=spare, accept=accept)
+  (first, before), (second, after) = asked
+  assert (first, before[:, 1, 0].tolist()) == (1, [0, 0, 2, 0])
+  assert (second, after[:, 1, 0].tolist()) == (3, [0, 0, 0, 2])
+  assert new[3, 1, 0] == 2 and new[2, 1, 0] == -2 and not new[:, 3].any()
+
+
+def test_the_buyers_of_madea2_say_what_their_requests_are_worth():
+  model, asked = small_market(3)
+  requests = pd.DataFrame({"i": [1, 2, 1], "j": [0, 0, 2], "f": 0, "d": [2.0, 3.0, 1.0], "v": [0.5, 0.7, 0.9]})
+  model.grow(requests, np.ones((3, 1)), np.zeros(3))
+  assert asked == [(0, {"grow": {"offers": [["f0", 2, 0.5], ["f0", 3, 0.7]]}}),
+                   (2, {"grow": {"offers": [["f0", 1, 0.9]]}})]
+
+
+def test_madea2_b_does_not_reveal_the_value_of_a_request(tmp_path, monkeypatch):
+  """Its offers to open places are like those for capacity: here the price, 0, and epsilon."""
+  values, grow = [], NodeModel.grow
+
+  def spy(self, requests, r, rho):
+    values.append(requests["v"].min())
+    return grow(self, requests, r, rho)
+
+  monkeypatch.setattr(NodeModel, "grow", spy)
+  smallest = {}
+  for run in (madea2.run, madea2.run_b):
+    values.clear()
+    config = config_for(INSTANCES[0], tmp_path / run.__name__, steps=1)
+    folder = Path(run(config, 0, True, True, local_optimizer=OldFormula(functions_of(INSTANCES[0]), "madea2")))
+    smallest[pd.read_csv(folder / "obj.csv").columns[0]] = min(values)
+  assert smallest["MADEA2-b-old-formula"] < 0.1 < smallest["MADEA2-old-formula"]
+
+
 def test_a_disagreement_on_the_traffic_stops_the_run():
   model, _ = small_market(2, accepted=[1])
   y = np.zeros((2, 2, 1))
@@ -547,9 +881,6 @@ def test_a_disagreement_on_the_traffic_stops_the_run():
 # -- the real nodes
 
 EXAMPLE = ROOT / "local_optimizers" / "node_model" / "example"
-SIMULATOR = os.environ.get("NANOFAAS_SIM")
-needs_simulator = pytest.mark.skipif(
-  not SIMULATOR, reason="NANOFAAS_SIM: path of nanofaas-sim, from nanofaas-simulator-rust")
 
 
 def example_nodes():
@@ -609,7 +940,8 @@ def test_the_rounds_are_the_same_on_random_federations(seed, algorithm, tmp_path
   def config(name):
     config = config_of(nodes, tmp_path / name)
     config["solver_options"]["auction"].update(options)
-    config["solver_options"]["gcaa"].update({name: options[name] for name in ("latency_weight", "fairness_weight")})
+    for method in ("gcaa", "diffusion", "powerd"):
+      config["solver_options"][method].update({name: options[name] for name in ("latency_weight", "fairness_weight")})
     return config
 
   assert_same_decisions(run_old_formula(config("b"), algorithm, 3), run_linear(config("a"), algorithm))
@@ -717,7 +1049,8 @@ def test_the_plan_is_sound(seed, algorithm, tmp_path, monkeypatch):
   monkeypatch.setattr(communication, "begin_round", rounds.append)  # only counts messages, off here
   method = partial(runner.run, algorithm=ALGORITHMS[algorithm][0])
   out, (step,) = run_nodes(nodes, tmp_path, runner=method)
-  assert step["rounds"] == len(rounds) or algorithm == "gcaa"  # it does not count its messages
+  # these do not count their messages
+  assert step["rounds"] == len(rounds) or algorithm in ("gcaa", "diffusion", "power-of-d")
   names = list(nodes["functions"])
   # the report is about the plan in the files
   saved = pd.read_csv(out / "LSPc_solution.csv").iloc[0]

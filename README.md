@@ -381,22 +381,29 @@ next campaign provisioning.
 
 ### Local optimizers: how each node decides, apart from the algorithm
 
-The one-shot auction, the hierarchical one-shot, Greedy-RR and FaaS-MAGCAA take a `local_optimizer`
-([`local_optimizers`](local_optimizers/__init__.py)): an object that answers for the nodes (what they keep, what
-more they can serve, what they accept, when they grow).
+The one-shot auction, the hierarchical one-shot, Greedy-RR, FaaS-MAGCAA, MADEA, MADEA2, FaaS-MADiG and
+FaaS-MAPoD take a `local_optimizer` ([`local_optimizers`](local_optimizers/__init__.py)): an object that answers
+for the nodes (what they keep, what more they can serve, what they accept, when they grow).
 Without it they use `Linear`, the local problems they always had, with the same results.
 
 `NodeModel` plans one container per function (concurrency, CPU quota, memory) with the nanoFaaS performance
 model instead of a linear capacity. It needs instances with real nodes and its methods are not in the registry:
 see [`local_optimizers/node_model/README.md`](local_optimizers/node_model/README.md).
 
-### FaaS-MAGCAA: the capacity that the buyers see
+### FaaS-MAGCAA, FaaS-MADiG, FaaS-MAPoD: the capacity that the buyers see
 
 By default a seller advertises its capacity minus its own traffic, without what it has already sold: a buyer can
-insist on a full neighbour until `max_iterations`. `"residual_blackboard": true` in `solver_options.gcaa`
-advertises what is really left. It is off by default, so earlier results do not change. On the two reference
-instances the welfare rises by 1% and 0.1-0.2%, in 6-8 rounds instead of 100; when some nodes prefer to serve
-their neighbours it can fall (up to 3%).
+insist on a full neighbour until `max_iterations`. `"residual_blackboard": true` in `solver_options.gcaa`,
+`.diffusion` or `.powerd` advertises what is really left; in the last two also what the seller serves of less
+useful requests, which it would replace. It is off by default, so earlier results do not change.
+
+- FaaS-MAGCAA: on the two reference instances the welfare rises by 1% and 0.1-0.2%, in 6-8 rounds instead of 100;
+  when some nodes prefer to serve their neighbours it can fall (up to 3%).
+- FaaS-MADiG and FaaS-MAPoD: on the same instances it rises by 0.4-0.7% and 0.1%, in half of the rounds. On 96
+  random cases each by 0.4% and 0.3% in the mean, from -7% to +8%, in 3 rounds instead of 20-40 when the nodes are
+  overloaded. It can fall because the rounds end sooner, and with them the attempts to start replicas elsewhere.
+
+With a `local_optimizer` of the caller FaaS-MADiG and FaaS-MAPoD have it on, FaaS-MAGCAA off.
 
 ### MADEA-PG: auction initialization and welfare refinement
 

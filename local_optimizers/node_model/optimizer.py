@@ -23,6 +23,7 @@ class NodeModel:
   node) and the ``best`` solution, with its ``value`` and the state of its nodes."""
 
   name = "node-model"
+  accept_grows = True
 
   def __init__(self, names: list[str], call: Call):
     self.names, self.call = names, call
@@ -56,6 +57,16 @@ class NodeModel:
         for n in step_time.timed(sorted(self.changed)):
           self._ask(n, {"settle": {"sold": self._named(self.sold[n])}})
       self.changed.clear()
+
+  @staticmethod
+  def _sellers(nodes):
+    """They work at the same time. An algorithm that asks one of them in a phase of its own (MADEA)
+    already measures its time."""
+    if step_time.in_phase():
+      yield from nodes
+    else:
+      with step_time.parallel_phase():
+        yield from step_time.timed(nodes)
 
   def _check_traffic(self, y: np.ndarray) -> None:
     if not np.array_equal(self._table("state", "bought"), y.sum(axis=0)):
@@ -100,23 +111,22 @@ class NodeModel:
     """Each seller takes what all its functions can bear together."""
     sending, receiving = y.sum(axis=1) > 1e-10, y.sum(axis=0) > 1e-10
     served, flows = requests.assign(d=0), np.zeros(y.shape)
-    with step_time.parallel_phase():
-      for j in step_time.timed(np.unique(requests["j"].to_numpy(dtype=int))):
-        rows = requests[requests["j"] == j]
-        if first is not None:
-          rows = rows.sort_values(by=first, ascending=False)
-        # a node never buys and sells the same function
-        rows = rows[[not (receiving[i, f] or sending[j, f]) for i, f in zip(rows["i"], rows["f"])]]
-        if rows.empty:
-          continue
-        wanted = [[self.names[f], int(d)] for f, d in zip(rows["f"], rows["d"])]
-        quantities = self._ask(j, {"accept": {"bids": wanted}})["accepted"]
-        served.loc[rows.index, "d"] = quantities
-        for i, f, quantity in zip(rows["i"], rows["f"], quantities):
-          flows[i, j, f] += quantity
-          sending[i, f] |= quantity > 0
-          receiving[j, f] |= quantity > 0
-        self.changed.update({j, *rows["i"]})
+    for j in self._sellers(np.unique(requests["j"].to_numpy(dtype=int))):
+      rows = requests[requests["j"] == j]
+      if first is not None:
+        rows = rows.sort_values(by=first, ascending=False)
+      # a node never buys and sells the same function
+      rows = rows[[not (receiving[i, f] or sending[j, f]) for i, f in zip(rows["i"], rows["f"])]]
+      if rows.empty:
+        continue
+      wanted = [[self.names[f], int(d)] for f, d in zip(rows["f"], rows["d"])]
+      quantities = self._ask(j, {"accept": {"bids": wanted}})["accepted"]
+      served.loc[rows.index, "d"] = quantities
+      for i, f, quantity in zip(rows["i"], rows["f"], quantities):
+        flows[i, j, f] += quantity
+        sending[i, f] |= quantity > 0
+        receiving[j, f] |= quantity > 0
+      self.changed.update({j, *rows["i"]})
     self.changed |= self.opened
     self.opened.clear()
     self.sold = (y + flows).sum(axis=1)
@@ -124,6 +134,10 @@ class NodeModel:
     return served, np.maximum(spare, flows.sum(axis=0))
 
   def settle(self, x, y):
+    # outbid buyers sell less than when their sellers were asked
+    sold = y.sum(axis=1)
+    self.changed.update(np.nonzero((sold != self.sold).any(axis=1))[0].tolist())
+    self.sold = sold
     self._settle()
     self._check_traffic(y)
     return x, self._table("state", "concurrency"), self._memory(), -_local_objective(self.data, x, y)
@@ -133,8 +147,12 @@ class NodeModel:
     before = self._table("state", "concurrency")
     with step_time.parallel_phase():
       for j, asked in step_time.timed(requests.groupby("j"), key=lambda item: item[0]):
-        counts = asked["f"].value_counts()
-        self._ask(j, {"grow": {"requests": self._named(counts.get(f, 0) for f in range(len(self.names)))}})
+        if "v" in asked:
+          offers = [[self.names[f], int(d), v] for f, d, v in zip(asked["f"], asked["d"], asked["v"])]
+          self._ask(j, {"grow": {"offers": offers}})
+        else:
+          counts = asked["f"].value_counts()
+          self._ask(j, {"grow": {"requests": self._named(counts.get(f, 0) for f in range(len(self.names)))}})
         self.opened.add(j)
     return self._table("state", "concurrency") - before, self._memory()
 

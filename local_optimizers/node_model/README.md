@@ -10,6 +10,10 @@ neighbour and how many to the cloud. The algorithm does not change:
 | `Greedy-RR-node-model` | `decentralized_greedy_rr.py` | `Greedy-RR` |
 | `hierarchical-one-shot-node-model` | `hierarchical_auction/runner.py` | `hierarchical-one-shot-detailed` |
 | `FaaS-MAGCAA-node-model` | `decentralized_gcaa.py` | `FaaS-MAGCAA` |
+| `MADEA-node-model` | `run_faasmadea.py` | `MADEA-detailed` |
+| `MADEA2-node-model`, `MADEA2-b-node-model` | `madea2.py` | `FaaS-MADeA` with the rules of MADEA2 |
+| `FaaS-MADiG-node-model` (diffusion) | `decentralized_diffusion.py` | `FaaS-MADiG` |
+| `FaaS-MAPoD-node-model` (power of d) | `decentralized_powerd.py` | `FaaS-MAPoD` |
 
 What changes is the answer of each node:
 
@@ -38,7 +42,7 @@ cargo build --release --locked
 # here; solver_options.node_model.command in the configuration is the path of nanofaas-sim (default: from PATH)
 PATH="$PATH:/path/to/nanofaas-simulator-rust/target/release" \
   uv run python -m local_optimizers.node_model.runner \
-    -c local_optimizers/node_model/example/config.json    # --algorithm greedy-rr, hierarchical-one-shot or gcaa for the others
+    -c local_optimizers/node_model/example/config.json    # --algorithm for the others: --help lists them
 ```
 
 Three nodes and two functions, for two time steps. In the first step the first node is asked for more than
@@ -131,7 +135,29 @@ It sells less than the auction, for reasons that are in the algorithm and not in
   `solver_options.gcaa` it sees the capacity really left: 0.75 / 0.72, 0.61 / 0.65, 0.75 / 0.47 and 0.64 / 0.39,
   in 27-38 rounds.
 
-With all four, neighbours never made one of these cases worse. "Over a limit" is by more than 10%: the model is
+The other algorithms, on the same cases:
+
+| Cases | Alone | `MADEA` | `MADEA2`, `MADEA2-b` | `FaaS-MADiG` | `FaaS-MAPoD` |
+|---|---:|---:|---:|---:|---:|
+| 5 functions, random loads | 0.66 / 0.66 | 0.76 / 0.73 | 0.76 / 0.73 | 0.75 / 0.73 | 0.75 / 0.73 |
+| 10 functions, random loads | 0.50 / 0.58 | 0.64 / 0.68 | 0.64 / 0.68 | 0.62 / 0.68 | 0.62 / 0.68 |
+| 5 functions, two nodes overloaded | 0.67 / 0.41 | 0.76 / 0.51 | 0.76 / 0.51 | 0.76 / 0.51 | 0.76 / 0.51 |
+| 10 functions, two nodes overloaded | 0.51 / 0.33 | 0.66 / 0.41 | 0.66 / 0.41 | 0.63 / 0.41 | 0.63 / 0.41 |
+
+- They lose at most 0.01% of the requests; 3-4% of the functions are over a limit; the longest p95 is 1.4 s for MADEA
+  and 1.6 s for diffusion and power of d. They end in 12-17 rounds.
+- MADEA is the best of all in `value`, by up to 0.01 over the one-shot auction: a better offer can take the place of
+  a worse one. `value_per_request` rises by less than 0.004.
+- MADEA2 has the values of MADEA (the means differ by at most 0.002). Its buyers say what their requests are worth
+  and `node-plan` gives the free memory to the best ones for each byte, but here every request is worth the same:
+  these cases say little about that rule. The places that a seller opens while it answers to its bids follow the
+  order of the bids, not that rule.
+- In diffusion and power of d a buyer sees what it can really obtain: the capacity left and what the neighbour serves
+  of less useful requests. In the original methods it also sees what is already sold, as in FaaS-MAGCAA: with
+  `"residual_blackboard": false` 0.3% of the load stays without a neighbour although one still has room (24 of these
+  cases), and with 10 functions `value` is lower by 0.01.
+
+With all of them, neighbours never made one of these cases worse. "Over a limit" is by more than 10%: the model is
 wrong by a few percent.
 
 The plans of `MADEA-one-shot-detailed` on the same cases, with its replicas as places of one container:
@@ -149,7 +175,14 @@ slow answer. With two overloaded nodes it loses about 40% of the requests and ea
 hides it, because most of its pairs are on the three idle nodes.
 
 The first three methods take about 0.2 s with 5 functions and 0.5-0.6 s with 10, if the nodes work in parallel
-(Apple M3 Pro, without the final check). `FaaS-MAGCAA-node-model` takes 1-3 s, because of its 100 rounds.
+(Apple M3 Pro, without the final check). MADEA, MADEA2, diffusion and power of d take two to four times as long:
+they ask the nodes something in every round. `FaaS-MAGCAA-node-model` takes 1-3 s, because of its 100 rounds.
+
+## When the rounds end
+
+A node has almost always some memory left, even if it is useless, and its neighbours would ask for it forever. So
+with a `local_optimizer` of the caller diffusion and power of d also end when the best solution has not improved for
+`patience` + 1 rounds, almost as the auctions do. Without it they end as before.
 
 ## Limits
 

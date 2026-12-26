@@ -4,7 +4,8 @@ from run_faasmacro import (
 from run_faasmadea import (
   VAR_TYPE,
 )
-from decentralized_diffusion import assignment_step
+from decentralized_diffusion import assignment_step, named
+from local_optimizers import LocalOptimizer
 from utils.centralized import (
   ping_pong_forbidden_hosts
 )
@@ -64,6 +65,7 @@ def _sample_assignments(
   "capacity" -> max advertised residual capacity. Ties break on the lower node
   id for reproducibility. The score is always stored in the ``utility`` column,
   on which the reused evaluate_assignments later sorts the seller side.
+  ``blackboard``: as in define_assignments.
   """
   try:
     d = int(powerd_options["d"])
@@ -88,8 +90,9 @@ def _sample_assignments(
     f = int(f)
     potential_sellers = set(np.nonzero(neighborhood[i, :])[0])
     potential_sellers -= {int(j) for j in np.nonzero(forbidden[:, f])[0]}
+    room = blackboard[..., f] if blackboard.ndim == 2 else blackboard[i, :, f]
     potential_capacity_sellers = potential_sellers.intersection(
-      set(np.where(blackboard[:, f] >= 1)[0])
+      set(np.where(room >= 1)[0])
     )
     memory_requirement = data[None]["memory_requirement"][f + 1]
     potential_memory_sellers = {
@@ -110,7 +113,7 @@ def _sample_assignments(
     candidates.sort()
     # buyer-local view of advertised capacity, decremented as we bid, so we
     # never request more from a seller than the buyer has observed locally
-    remaining = {j: blackboard[j, f] for j in candidates}
+    remaining = {j: room[j] for j in candidates}
     assigned = 0
     while assigned < omega[i, f] and len(candidates) > 0:
       sample_size = min(d, len(candidates))
@@ -185,6 +188,7 @@ def run(
     parallelism: int,
     log_on_file: bool = False,
     disable_plotting: bool = False,
+    *, local_optimizer: LocalOptimizer | None = None,
   ) -> str:
   solver_options = config["solver_options"]
   options = dict(solver_options["powerd"])
@@ -196,11 +200,12 @@ def run(
     "unit_bids", solver_options.get("auction", {}).get("unit_bids", False)
   )
   rng = np.random.default_rng(config["seed"])  # one generator for the whole run
+  method, config = named("FaaS-MAPoD", config, local_optimizer)
   return run_frame.run(
     config, parallelism, log_on_file=log_on_file, disable_plotting=disable_plotting,
-    method="FaaS-MAPoD", outputs=run_frame.LSP_OUTPUTS,
+    method=method, outputs=run_frame.LSP_OUTPUTS,
     solve_step=partial(assignment_step, options=options,
-                       assign=partial(sample_assignments, rng=rng)),
+                       assign=partial(sample_assignments, rng=rng), local_optimizer=local_optimizer),
   )
 
 

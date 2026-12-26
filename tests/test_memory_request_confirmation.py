@@ -219,12 +219,13 @@ def runner_context(kwargs):
 def test_other_runners_withdraw_only_served_candidates(monkeypatch, runner, accepted):
   import decentralized_diffusion as diffuse
   from hierarchical_auction import madea_runner as legacy
+  from local_optimizers import linear
   state, kwargs = three_node_case(1., 1. if accepted else 0.)
   owner = legacy if runner == 'legacy' else diffuse
   def solve(data, *args, **kw):
     return (data, kwargs['sp_x'], None, None, kwargs['sp_omega'], state.sp_r,
       state.sp_rho, np.zeros((3, 1)), {'tot': 0.}, {'tot': 'optimal'}, {'tot': 0.})
-  monkeypatch.setattr(owner, 'solve_subproblem', solve)
+  monkeypatch.setattr(legacy if runner == 'legacy' else linear, 'solve_subproblem', solve)
   def define(*args, **kw):
     bids = pd.DataFrame(dict(i=[0], j=[1], f=[0], d=[1.], b=[2.], utility=[2.]))
     return bids, pd.DataFrame(dict(i=[0], j=[2], f=[0])), 1

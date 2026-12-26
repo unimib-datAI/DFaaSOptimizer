@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import networkx as nx
@@ -12,9 +13,9 @@ def test_powerd_run_uses_fixed_replicas_without_mutating_options(tmp_path, monke
   import decentralized_diffusion as step  # the shared assignment step
   import postprocessing
   import run_centralized_model
-  import run_faasmacro
   import utils.centralized
   import utils.faasmacro
+  from local_optimizers import linear
   seen = {}
   base_data = {
     None: {
@@ -37,12 +38,12 @@ def test_powerd_run_uses_fixed_replicas_without_mutating_options(tmp_path, monke
     lambda Nn, Nf, solution, detailed, replicas, t: (None, None, None, np.array([[3]]), None),
   )
   monkeypatch.setattr(step, "LSP", lambda: "LSP")
-  monkeypatch.setattr(step, "LSP_fixedr", lambda: "LSP_fixedr")
+  monkeypatch.setattr(step, "LSP_fixedr", lambda: SimpleNamespace(name="LSP_fixedr"))
   monkeypatch.setattr(step, "LSPr", lambda: seen.setdefault("spr", "LSPr"))
   monkeypatch.setattr(step, "LSPr_fixedr", lambda: seen.setdefault("spr", "LSPr_fixedr"))
 
   def _solve_subproblem(sp_data, agents, sp, *args):
-    seen["sp"] = sp
+    seen["sp"] = sp.name
     seen["r_bar"] = dict(sp_data[None].get("r_bar", {}))
     return (
       sp_data, np.zeros((1, 1)), None, None, np.zeros((1, 1)),
@@ -50,12 +51,12 @@ def test_powerd_run_uses_fixed_replicas_without_mutating_options(tmp_path, monke
       {"tot": 0.0}, {"tot": "ok"}, {"tot": 0.0},
     )
 
-  monkeypatch.setattr(step, "solve_subproblem", _solve_subproblem)
+  monkeypatch.setattr(linear, "solve_subproblem", _solve_subproblem)
   monkeypatch.setattr(run_centralized_model, "get_current_load", lambda *args: {})
   monkeypatch.setattr(run_centralized_model, "update_data",
                       lambda data, update: {None: {**data[None], **update}})
   monkeypatch.setattr(
-    step, "compute_residual_capacity",
+    linear, "compute_residual_capacity",
     lambda *args: (np.zeros((1, 1)), np.zeros((1, 1)), np.zeros((1, 1))),
   )
   def _sample_assignments(*args, **kwargs):
@@ -69,7 +70,7 @@ def test_powerd_run_uses_fixed_replicas_without_mutating_options(tmp_path, monke
 
   monkeypatch.setattr(decentralized_powerd, "sample_assignments", _sample_assignments)
   monkeypatch.setattr(
-    run_faasmacro, "combine_solutions",
+    linear, "combine_solutions",
     lambda *args: {"sp": {"x": np.zeros((1, 1)), "y": np.zeros((1, 1, 1)), "z": np.zeros((1, 1)),
                           "r": np.ones((1, 1)), "xi": np.zeros((1, 1, 1)), "rho": np.zeros(1),
                           "U": np.zeros((1, 1))}},

@@ -100,7 +100,8 @@ def evaluate_bids(
     tentatively_start_replicas: bool = False,
     it: int = 0,
     may_replace_existing_assignments: bool = True,
-    residual_capacity: np.array = None
+    residual_capacity: np.array = None,
+    accept=None
   ) -> np.array:
   """MADEA's evaluation with replicas started by value per MB and, optionally,
   congestion pricing (``auction.congestion_weight``)."""
@@ -110,7 +111,7 @@ def evaluate_bids(
     initial_rho, r, tentatively_start_replicas, it, may_replace_existing_assignments,
     residual_capacity,
     replica_value_per_mb=options.get("replica_allocation", "value_per_mb") == "value_per_mb",
-    congestion_weight=float(options.get("congestion_weight", 0.0)),
+    congestion_weight=float(options.get("congestion_weight", 0.0)), accept=accept,
   )
 
 
@@ -205,9 +206,13 @@ _RULES = {
 }
 
 
-def run(config, parallelism, log_on_file=False, disable_plotting=False):
-  """MADEA2: the MADEA runner with the value-per-MB replica rules."""
-  return _madea.run(config, parallelism, log_on_file, disable_plotting, rules=_RULES)
+def run(config, parallelism, log_on_file=False, disable_plotting=False,
+        *, local_optimizer=None, name="MADEA2"):
+  """MADEA2: the MADEA runner with the value-per-MB replica rules. With a ``local_optimizer``
+  (``name`` starts the name of its results) the last rule is its ``grow``, that receives the
+  same memory bids."""
+  return _madea.run(config, parallelism, log_on_file, disable_plotting, rules=_RULES,
+                    local_optimizer=local_optimizer, name=name)
 
 
 def run_one_shot(config, parallelism, log_on_file=False, disable_plotting=False,
@@ -228,9 +233,10 @@ def _bid_only(config):
   return config
 
 
-def run_b(config, parallelism, log_on_file=False, disable_plotting=False):
+def run_b(config, parallelism, log_on_file=False, disable_plotting=False, *, local_optimizer=None):
   """MADEA2-b: MADEA2 without revealing beta to the sellers."""
-  return run(_bid_only(config), parallelism, log_on_file, disable_plotting)
+  return run(_bid_only(config), parallelism, log_on_file, disable_plotting,
+             local_optimizer=local_optimizer, name="MADEA2-b")
 
 
 def run_one_shot_b(config, parallelism, log_on_file=False, disable_plotting=False):
