@@ -240,9 +240,9 @@ MADEA almost twice as long as MADEA. `FaaS-MAGCAA-node-model` takes 1-3 s, becau
 ## When the rounds end
 
 Many algorithms go on as long as somebody opens new places. A node closes the places that nobody uses and can open
-them again at the next round: if it is asked the same in the same state, `grow` does not count them as new.
-In `MADEA2-b` what the buyers say changes at each round, and 2 of the 80 cases still take 100 rounds, with the values of
-the others.
+them again at the next round: if it opens the same for the same requests in the same state, `grow` does not count them
+as new. Where the nodes move in turn (potential games) the places stay announced until somebody asks for them, or the
+last ones would not see them.
 
 A node also has almost always some memory left, even if it is useless, and its neighbours would ask for it forever. So
 with a `local_optimizer` of the caller diffusion and power of d also end when the best solution has not improved for
@@ -250,9 +250,6 @@ with a `local_optimizer` of the caller diffusion and power of d also end when th
 
 ## Limits
 
-- The places that the nodes open are closed as soon as any seller is asked for something. Where the nodes move in turn
-  (best response, potential games) the last ones can find them closed already: seen in one of the 80 cases, with a
-  `value` lower by 0.003.
 - With quotas of 0.2 and 0.4 CPUs the simulator was compared with real nodes one function at a time only: mean error
   on the p95 of 9% on Intel, 11% on AMD and 5% on ARM. Several functions together were measured from 0.5 up.
 - What a node sells is bounded by the limits of its functions, not by the requests it may lose: with a `p95_max_s`

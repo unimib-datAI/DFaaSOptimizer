@@ -835,8 +835,10 @@ def test_a_buyer_can_be_outbid():
   assert [(n, step["settle"]["sold"]["f0"]) for n, step in asked] == [(1, 0), (3, 2)]
 
 
-def test_places_closed_and_opened_again_are_not_new():
-  """Otherwise the algorithm would go on for ever with places that nobody uses."""
+@pytest.mark.parametrize("prices", [False, True])
+def test_places_closed_and_opened_again_are_not_new(prices):
+  """Otherwise the algorithm would go on for ever with places that nobody uses. In MADEA2-b the buyers
+  also say a price, that rises at each round."""
   model, _ = small_market(3, accepted=[0])
   answer, new, opened = model.call, [], 3
 
@@ -846,11 +848,46 @@ def test_places_closed_and_opened_again_are_not_new():
     return {**answered, "state": {"f0": function}}
 
   model.call = call
-  for buyer in (1, 1, 2, 1):  # the third time it is another one that asks
-    more, _ = model.grow(pd.DataFrame({"i": [buyer], "j": [0], "f": [0]}), np.ones((3, 1)), np.zeros(3))
+  for turn, buyer in enumerate((1, 1, 2, 1)):  # the third time it is another one that asks
+    offer = {"d": [7], "v": [0.1 * turn]} if prices else {}
+    more, _ = model.grow(pd.DataFrame({"i": [buyer], "j": [0], "f": [0], **offer}), np.ones((3, 1)), np.zeros(3))
     new.append(more[:, 0].tolist())
     model.accept(pd.DataFrame({"i": [1], "j": [0], "f": [0], "d": [1]}), np.full((3, 1), 3.0), np.zeros((3, 3, 1)))
   assert new == [[2, 0, 0], [0, 0, 0], [2, 0, 0], [0, 0, 0]]
+
+
+def test_the_places_opened_are_announced_until_somebody_asks_for_them():
+  """Where the nodes move in turn, who comes later must still see them. The node can open them again."""
+  model, _ = small_market(3)
+  answer, x, y, r = model.call, np.ones((3, 1)), np.zeros((3, 3, 1)), np.ones((3, 1))
+
+  def call(n, terms, step, state):
+    if "accept" in step:
+      return {"accepted": [1], "state": {"f0": {**state["f0"], "bought": state["f0"]["bought"] + 1}}}
+    return {**answer(n, terms, step, state), "spare": {"f0": 5 if "grow" in step else 3}}
+
+  model.call = call
+
+  def ask(seller):
+    model.accept(pd.DataFrame({"i": [1], "j": [seller], "f": [0], "d": [1]}), np.full((3, 1), 3.0), y)
+    y[1, seller, 0] += 1
+
+  def announced():
+    return model.capacity(x, y, r)[1][:, 0].tolist()
+
+  def grow():
+    model.grow(pd.DataFrame({"i": [1], "j": [0], "f": [0]}), r, np.zeros(3))
+
+  grow()
+  assert announced() == [5, 3, 3]
+  ask(2)
+  assert announced() == [5, 3, 3]  # node 0 closed the places, but nobody asked for them
+  ask(0)
+  assert announced() == [3, 3, 3]
+  grow()
+  ask(2)
+  model.settle(x, y)  # the sales of the round are over
+  assert announced() == [3, 3, 3]
 
 
 def test_a_seller_can_be_asked_inside_a_phase_of_the_algorithm(monkeypatch):
@@ -879,11 +916,12 @@ def test_a_seller_can_be_asked_inside_a_phase_of_the_algorithm(monkeypatch):
   *((algorithm, seed, "random") for algorithm in ("diffusion", "power-of-d") for seed in (0, 4)),
   *((algorithm, 19, "overloaded") for algorithm in ("potential-game", "potential-game-random")),
   *((algorithm, 12, "overloaded") for algorithm in ("madea", "hierarchical-madea", "hierarchical-madea-legacy")),
+  ("madea2-b", 12, "overloaded"),
 ])
 def test_the_rounds_end_when_nothing_improves(algorithm, seed, load, tmp_path):
   """A node has almost always some memory left, that can be useless: its neighbours would ask forever.
   With seeds 0, 12 and 19 a node also opens places that nobody uses."""
-  method = partial(runner.run, algorithm=ALGORITHMS[algorithm][0])
+  method = partial(runner.run, algorithm=runner.ALGORITHMS[algorithm])
   out, (step,) = run_nodes(random_federation(seed, 5, load), tmp_path, runner=method)
   ending = pd.read_csv(out / "termination_condition.csv").iloc[0, -1]
   assert not ending.startswith("max iterations reached") and step["rounds"] < 40

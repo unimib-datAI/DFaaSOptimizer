@@ -103,8 +103,10 @@ class NodeModel:
     # nodes that opened places nobody was asked to use yet, and nodes to settle
     self.opened: set[int] = set()
     self.changed: set[int] = set()
-    # who asked each node to open places, and in which state it was
+    # who asked each node to open places, its state then and with the places
     self.asked: set[tuple] = set()
+    # the traffic that nodes with new places can serve for their neighbours
+    self.announced: dict[int, np.ndarray] = {}
     # what the sellers still serve, if their buyers took back something
     self.returned: dict[int, np.ndarray] = {}
     with step_time.parallel_phase():
@@ -115,9 +117,14 @@ class NodeModel:
     return x, self.offered.copy(), self._table("state", "concurrency"), self._memory()
 
   def capacity(self, x, y, r):
+    """New places are announced until somebody asks for them or the sales are over (``settle``), also
+    if the node closed them meanwhile: it opens them again, and buyers that move in turn all see them."""
     self._settle()
     # traffic taken back leaves its room: a node never lowers a quota
-    load, spare = x + y.sum(axis=0), self._table("spare") + self._table("state", "bought") - y.sum(axis=0)
+    room = self._table("spare") + self._table("state", "bought")
+    for n, announced in self.announced.items():
+      room[n] = np.maximum(room[n], announced)
+    load, spare = x + y.sum(axis=0), room - y.sum(axis=0)
     return load + spare, spare, load
 
   def respond(self, node, most, x, y, r):
@@ -138,6 +145,7 @@ class NodeModel:
         continue
       wanted = [[self.names[f], int(d)] for f, d in zip(rows["f"], rows["d"])]
       quantities = self._ask(j, {"accept": {"bids": wanted, **self._left(j)}})["accepted"]
+      self.announced.pop(j, None)
       served.loc[rows.index, "d"] = quantities
       for i, f, quantity in zip(rows["i"], rows["f"], quantities):
         flows[i, j, f] += quantity
@@ -168,20 +176,18 @@ class NodeModel:
   def settle(self, x, y):
     self._sell(y)  # outbid buyers sell less than when their sellers were asked
     self._settle()
+    self.announced.clear()
     self._check_traffic(y)
     return x, self._table("state", "concurrency"), self._memory(), -local_objective(self.data, x, y.sum(axis=1))
 
   def grow(self, requests, r, rho):
-    """The places that nobody uses are closed. A node that is asked again the same in the same state
-    opens them again: they are not new, or the algorithm would never end."""
+    """The places that nobody uses are closed, and can be opened again. If a node opens the same for the
+    same requests in the same state they are not new, or the algorithm would never end."""
     self._settle()
     before, again = self._table("state", "concurrency"), []
     with step_time.parallel_phase():
       for j, asked in step_time.timed(requests.groupby("j"), key=lambda item: item[0]):
-        question = j, str(self.answers[j]["state"]), str(asked.to_numpy().tolist())
-        if question in self.asked:
-          again.append(j)
-        self.asked.add(question)
+        closed = str(self.answers[j]["state"])
         if "v" in asked:
           offers = [[self.names[f], int(d), v] for f, d, v in zip(asked["f"], asked["d"], asked["v"])]
           self._ask(j, {"grow": {"offers": offers}})
@@ -189,6 +195,14 @@ class NodeModel:
           counts = asked["f"].value_counts()
           self._ask(j, {"grow": {"requests": self._named(counts.get(f, 0) for f in range(len(self.names)))}})
         self.opened.add(j)
+        # "v" can rise at each round: it counts only for the places that it opens
+        requested = str(asked.drop(columns="v", errors="ignore").to_numpy().tolist())
+        opening = j, requested, closed, str(self.answers[j]["state"])
+        if opening in self.asked:
+          again.append(j)
+        self.asked.add(opening)
+    room = self._table("spare") + self._table("state", "bought")
+    self.announced = {j: room[j] for j in self.opened}
     new = self._table("state", "concurrency") - before
     new[again] = 0
     return new, self._memory()
