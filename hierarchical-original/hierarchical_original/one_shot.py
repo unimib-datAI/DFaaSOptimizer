@@ -73,14 +73,14 @@ def run(
 ) -> str:
   if local_optimizer is not None and detailed_init:
     raise ValueError("local_optimizer excludes detailed_init")
-  method = "HierarchicalOneShotPG" if refine_welfare else "HierarchicalAuction"
+  method = config.get("hierarchy_method", "hierarchical-original")
   if detailed_init or local_optimizer is not None:
     if "opt_solution_folder" in config:
       raise ValueError("this local optimizer does not support opt_solution_folder")
     method = (
-      "hierarchical-one-shot-detailed"
+      "hierarchical-original-one-shot-detailed"
       if detailed_init
-      else f"hierarchical-one-shot-{'pg-' if refine_welfare else ''}{local_optimizer.name}"
+      else f"hierarchical-original-one-shot-{'pg-' if refine_welfare else ''}{local_optimizer.name}"
     )
     config = {
       **config,

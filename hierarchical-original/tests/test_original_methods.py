@@ -12,28 +12,31 @@ from hierarchical_original.engine import _ManuscriptAuction
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = {
-  "hierarchical",
-  "hierarchical-one-shot",
-  "hierarchical-one-shot-detailed",
-  "hierarchical-madea",
-  "hierarchical-madea-detailed",
-  "hierarchical-madea-cycles",
-  "hierarchical-madea-cycles-detailed",
-  "hierarchical-madea-legacy",
-  "hierarchical-MAFW",
-  "hierarchical-one-shot-pg",
-  "hierarchical-madea-pg",
-  "hierarchical-MAFW-PG",
+  "hierarchical-original",
+  "hierarchical-original-one-shot",
+  "hierarchical-original-one-shot-detailed",
+  "hierarchical-original-madea",
+  "hierarchical-original-madea-detailed",
+  "hierarchical-original-madea-cycles",
+  "hierarchical-original-madea-cycles-detailed",
+  "hierarchical-original-madea-legacy",
+  "hierarchical-original-MAFW",
+  "hierarchical-original-one-shot-pg",
+  "hierarchical-original-madea-pg",
+  "hierarchical-original-MAFW-PG",
 }
 
 
 def test_paper_registry_and_aliases():
+  from methods import HARMONIZED, SEQUENTIAL_METHODS
+
   assert set(METHODS) == NAMES
+  assert (set(METHODS) | set(ALIASES)).isdisjoint(set(HARMONIZED) | set(SEQUENTIAL_METHODS))
   assert ALIASES == {
-    "hierarchical-madea-level-cycles": "hierarchical-madea",
-    "hierarchical-madea-level-cycles-pg": "hierarchical-madea-pg",
-    "hierarchical-frank-wolfe": "hierarchical-MAFW",
-    "hierarchical-frank-wolfe-pg": "hierarchical-MAFW-PG",
+    "hierarchical-original-madea-level-cycles": "hierarchical-original-madea",
+    "hierarchical-original-madea-level-cycles-pg": "hierarchical-original-madea-pg",
+    "hierarchical-original-frank-wolfe": "hierarchical-original-MAFW",
+    "hierarchical-original-frank-wolfe-pg": "hierarchical-original-MAFW-PG",
   }
   assert set(ALIASES.values()) <= NAMES
 
@@ -58,13 +61,19 @@ def test_each_method_reaches_the_paper_auction(name, tmp_path, monkeypatch):
   config = json.loads((ROOT / "example.json").read_text())
   config["limits"]["path"] = str(ROOT.parent / config["limits"]["path"])
   config["base_solution_folder"] = str(tmp_path)
+  config["communication_metrics"] = name.endswith("-detailed")
   before = deepcopy(config)
   assert "hierarchy_policy" not in config
   folder = Path(run(name, config, parallelism=0, log_on_file=True, disable_plotting=True))
   assert calls and set(calls) == {config["hierarchy_eta"]}
   assert config == before
   saved = json.loads((folder / "config.json").read_text())
-  assert saved["hierarchy_method"] == name
+  assert saved["hierarchy_method"] == saved["algorithm"] == name
+  assert (folder / "obj.csv").read_text().splitlines()[0] == name
+  if config["communication_metrics"]:
+    assert saved["local_reference"] == "LSP_detailed"
+    metrics = json.loads((folder / "communication.json").read_text())
+    assert metrics["complete"] and metrics["method"] == name
   assert saved["hierarchy_policy"] == "manuscript"
   assert folder.parent.name == name
   assert (folder / "obj.csv").is_file() and (folder / "LSPc_solution.csv").is_file()
@@ -75,8 +84,8 @@ def test_registered_callable_always_records_paper_mode(tmp_path):
   config = json.loads((ROOT / "example.json").read_text())
   config["limits"]["path"] = str(ROOT.parent / config["limits"]["path"])
   config.update(base_solution_folder=str(tmp_path), hierarchy_policy="legacy")
-  folder = Path(METHODS["hierarchical-madea"](config, 0))
+  folder = Path(METHODS["hierarchical-original-madea"](config, 0))
   settings = json.loads((folder / "config.json").read_text())
   assert settings["hierarchy_policy"] == "manuscript"
-  assert folder.parent.name == settings["hierarchy_method"] == "hierarchical-madea"
+  assert folder.parent.name == settings["hierarchy_method"] == "hierarchical-original-madea"
   assert config["hierarchy_policy"] == "legacy"

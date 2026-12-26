@@ -19,6 +19,12 @@ SUPPORTED = {'MADEA-detailed', 'MADEA-one-shot-detailed', 'MADEA-selective',
              'MADEA-one-shot-selective', 'FaaS-MAPG-R-detailed',
              'FaaS-MAPG-R-detailed-fixed-x', 'Greedy-RR', 'hierarchical-madea-detailed',
              'hierarchical-one-shot-detailed', 'hierarchical-madea-cycles-detailed'}
+# The manuscript runners live in a separate registry from the historical methods.
+ORIGINAL_SUPPORTED = {
+  'hierarchical-original-one-shot-detailed',
+  'hierarchical-original-madea-detailed',
+  'hierarchical-original-madea-cycles-detailed',
+}
 COLUMNS = ('step', 'round', 'kind', 'messages', 'items', 'request_units')
 _session = ContextVar('communication_session', default=None)
 
@@ -27,7 +33,7 @@ _session = ContextVar('communication_session', default=None)
 def session(enabled, method, folder):
   if type(enabled) is not bool:
     raise ValueError('communication_metrics must be a boolean')
-  if enabled and method not in SUPPORTED:
+  if enabled and method not in SUPPORTED and method not in ORIGINAL_SUPPORTED:
     raise ValueError(f'communication metrics unsupported for {method}')
   state = dict(step=0, round=0, rows={}, complete=False) if enabled else None
   token = _session.set(state)

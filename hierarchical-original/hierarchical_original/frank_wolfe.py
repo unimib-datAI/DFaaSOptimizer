@@ -49,7 +49,9 @@ def run(
   local_optimizer: LocalOptimizer | None = None,
 ) -> str:
   method, config = named(
-    "Hierarchical-MAFW-PG" if refine_welfare else "Hierarchical-MAFW", config, local_optimizer
+    "hierarchical-original-MAFW-PG" if refine_welfare else "hierarchical-original-MAFW",
+    config,
+    local_optimizer,
   )
   if "opt_solution_folder" in config:
     raise ValueError("hierarchical FaaS-MAFW does not support fixed replicas")

@@ -45,10 +45,10 @@ def run(
     log_on_file,
     disable_plotting,
     engine_class=HierarchicalAuctionEngine,
-    result_name="hierarchical-madea-cycles-detailed"
+    result_name="hierarchical-original-madea-cycles-detailed"
     if detailed_init
-    else "HierarchicalMADeACycles",
-    name="hierarchical-madea-cycles",
+    else "hierarchical-original-madea-cycles",
+    name="hierarchical-original-madea-cycles",
     detailed_init=detailed_init,
     local_optimizer=local_optimizer,
   )

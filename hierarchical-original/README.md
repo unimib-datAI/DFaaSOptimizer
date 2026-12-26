@@ -1,11 +1,12 @@
 # Original hierarchical auction · Section IV.B
 
-Place the entire `hierarchical-original/` directory in the root of DFaaSOptimizer.
+Run from the root of the DFaaSOptimizer checkout that includes this directory.
 This distribution was tested with commit `5bb859f` on
 `feat/uv-migration-and-extended-tests`. It includes the hierarchy, the outer
 loops for each method, a separate registry, a command-line runner and tests.
 It uses the checkout's first-level solvers, local optimizers, experiment
-utilities and Python environment. No existing files need to be replaced.
+utilities and Python environment. Communication metrics require the three
+manuscript names registered in `utils/communication.py`.
 
 ## Run the experiment
 
@@ -22,7 +23,7 @@ Run selected methods on an existing configuration with an explicit output direct
 
 ```sh
 uv run --locked python hierarchical-original/run.py \
-  --methods hierarchical-madea hierarchical-one-shot hierarchical-MAFW \
+  --methods hierarchical-original-madea hierarchical-original-one-shot hierarchical-original-MAFW \
   --config hierarchical-original/example.json --output solutions/paper-check
 ```
 
@@ -53,20 +54,25 @@ example, use CPU aggregation.
 
 ## Methods
 
+Manuscript names start with `hierarchical-original`. They are distinct from
+the historical identifiers in the top-level `methods.py`. Use the names below
+for the CLI, registry and analysis. The solver uses the same identifier in
+result paths, configurations, the obj.csv header and communication metrics.
+
 | Name | First-level coordination | Rounds at each higher level | Local plan or final refinement |
 | --- | --- | --- | --- |
-| `hierarchical` | One-shot | Single | LSP |
-| `hierarchical-one-shot` | One-shot | Repeated | LSP |
-| `hierarchical-one-shot-detailed` | One-shot | Repeated | LSP_detailed |
-| `hierarchical-one-shot-pg` | One-shot | Repeated | PG |
-| `hierarchical-madea-legacy` | Interleaved MADeA | Single | LSP |
-| `hierarchical-madea-cycles` | Complete MADeA cycles | Single | LSP |
-| `hierarchical-madea-cycles-detailed` | Complete MADeA cycles | Single | LSP_detailed |
-| `hierarchical-madea` | Complete MADeA cycles | Repeated | LSP |
-| `hierarchical-madea-detailed` | Complete MADeA cycles | Repeated | LSP_detailed |
-| `hierarchical-madea-pg` | Complete MADeA cycles | Repeated | PG |
-| `hierarchical-MAFW` | Frank-Wolfe | Repeated | LSP |
-| `hierarchical-MAFW-PG` | Frank-Wolfe | Repeated | PG |
+| `hierarchical-original` | One-shot | Single | LSP |
+| `hierarchical-original-one-shot` | One-shot | Repeated | LSP |
+| `hierarchical-original-one-shot-detailed` | One-shot | Repeated | LSP_detailed |
+| `hierarchical-original-one-shot-pg` | One-shot | Repeated | PG |
+| `hierarchical-original-madea-legacy` | Interleaved MADeA | Single | LSP |
+| `hierarchical-original-madea-cycles` | Complete MADeA cycles | Single | LSP |
+| `hierarchical-original-madea-cycles-detailed` | Complete MADeA cycles | Single | LSP_detailed |
+| `hierarchical-original-madea` | Complete MADeA cycles | Repeated | LSP |
+| `hierarchical-original-madea-detailed` | Complete MADeA cycles | Repeated | LSP_detailed |
+| `hierarchical-original-madea-pg` | Complete MADeA cycles | Repeated | PG |
+| `hierarchical-original-MAFW` | Frank-Wolfe | Repeated | LSP |
+| `hierarchical-original-MAFW-PG` | Frank-Wolfe | Repeated | PG |
 
 The `legacy` suffix identifies the interleaved MADeA loop. It uses the same
 paper auction as the other methods. PG is a final potential-game refinement.
@@ -74,10 +80,10 @@ The CLI accepts four additional names and runs each distinct method once.
 
 | Alias | Method |
 | --- | --- |
-| `hierarchical-madea-level-cycles` | `hierarchical-madea` |
-| `hierarchical-madea-level-cycles-pg` | `hierarchical-madea-pg` |
-| `hierarchical-frank-wolfe` | `hierarchical-MAFW` |
-| `hierarchical-frank-wolfe-pg` | `hierarchical-MAFW-PG` |
+| `hierarchical-original-madea-level-cycles` | `hierarchical-original-madea` |
+| `hierarchical-original-madea-level-cycles-pg` | `hierarchical-original-madea-pg` |
+| `hierarchical-original-frank-wolfe` | `hierarchical-original-MAFW` |
+| `hierarchical-original-frank-wolfe-pg` | `hierarchical-original-MAFW-PG` |
 
 ## Implementation choices
 

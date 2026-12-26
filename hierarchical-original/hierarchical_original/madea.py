@@ -76,9 +76,9 @@ def run(
   local_optimizer: LocalOptimizer | None = None,
 ) -> str:
   auction_options = build_auction_options(config)
-  method = "HierarchicalMADeA"
+  method = "hierarchical-original-madea-legacy"
   if local_optimizer is not None:
-    method, config = named("hierarchical-madea-legacy", config, local_optimizer)
+    method, config = named("hierarchical-original-madea-legacy", config, local_optimizer)
   return run_frame.run(
     config,
     parallelism,
