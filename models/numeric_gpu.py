@@ -1,8 +1,14 @@
 """Lazy float64 CUDA kernels for shared numerical phases; no device state cache."""
+from typing import Any
+
 import numpy as np
 
 _residual_kernel = None
 _source_sum_device = None
+# Set by the functions below at their first call: declared without a value, because they look in globals().
+cuda: Any
+_groups_cached: Any
+_confirmation_cached: Any
 
 
 def _residual():

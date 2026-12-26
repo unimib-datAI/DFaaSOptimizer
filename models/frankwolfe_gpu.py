@@ -1,6 +1,13 @@
 """Resident float64 Frank–Wolfe arithmetic, lazy CUDA and ordered reductions."""
+from typing import Any
+
 import numpy as np
 from utils import step_time
+
+# Set by the functions below at their first call: declared without a value, because they look in globals().
+cuda: Any
+_repair_cached: Any
+_cached: Any
 
 
 def _repair_kernel():
