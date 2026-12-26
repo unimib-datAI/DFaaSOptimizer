@@ -27,7 +27,7 @@ CASES = [
   ("faas-powd", "decentralized_powerd", "FaaS-MAPoD", "sample_assignments"),
   ("faas-dual", "decentralized_dual", "FaaS-MALD", "solve_subproblem"),
   ("FaaS-MAFW", "decentralized_frankwolfe", "FaaS-MAFW", "solve_subproblem"),
-  ("faas-gcaa", "decentralized_gcaa", "FaaS-MAGCAA", "solve_subproblem"),
+  ("faas-gcaa", "decentralized_gcaa", "FaaS-MAGCAA", "check_stopping_criteria"),
   ("faas-br-s", "decentralized_bestresponse", "FaaS-MABR-S", "solve_subproblem"),
   ("faas-br-r", "decentralized_bestresponse", "FaaS-MABR-R", "solve_subproblem"),
   ("faas-br-o", "decentralized_bestresponse", "FaaS-MABR-O", "solve_subproblem"),

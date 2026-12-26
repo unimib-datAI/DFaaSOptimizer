@@ -126,7 +126,7 @@ class NodeModel:
   def settle(self, x, y):
     self._settle()
     self._check_traffic(y)
-    return self._table("state", "concurrency"), self._memory(), -_local_objective(self.data, x, y)
+    return x, self._table("state", "concurrency"), self._memory(), -_local_objective(self.data, x, y)
 
   def grow(self, requests, r, rho):
     self._settle()

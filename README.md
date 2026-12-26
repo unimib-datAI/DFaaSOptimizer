@@ -381,7 +381,7 @@ next campaign provisioning.
 
 ### Local optimizers: how each node decides, apart from the algorithm
 
-The one-shot auction, the hierarchical one-shot and Greedy-RR take a `local_optimizer`
+The one-shot auction, the hierarchical one-shot, Greedy-RR and FaaS-MAGCAA take a `local_optimizer`
 ([`local_optimizers`](local_optimizers/__init__.py)): an object that answers for the nodes (what they keep, what
 more they can serve, what they accept, when they grow).
 Without it they use `Linear`, the local problems they always had, with the same results.
@@ -389,6 +389,14 @@ Without it they use `Linear`, the local problems they always had, with the same 
 `NodeModel` plans one container per function (concurrency, CPU quota, memory) with the nanoFaaS performance
 model instead of a linear capacity. It needs instances with real nodes and its methods are not in the registry:
 see [`local_optimizers/node_model/README.md`](local_optimizers/node_model/README.md).
+
+### FaaS-MAGCAA: the capacity that the buyers see
+
+By default a seller advertises its capacity minus its own traffic, without what it has already sold: a buyer can
+insist on a full neighbour until `max_iterations`. `"residual_blackboard": true` in `solver_options.gcaa`
+advertises what is really left. It is off by default, so earlier results do not change. On the two reference
+instances the welfare rises by 1% and 0.1-0.2%, in 6-8 rounds instead of 100; when some nodes prefer to serve
+their neighbours it can fall (up to 3%).
 
 ### MADEA-PG: auction initialization and welfare refinement
 

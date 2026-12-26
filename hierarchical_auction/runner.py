@@ -216,7 +216,7 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
       rmp_omega = compute_offloaded_demand(y)
       fairness += (rmp_omega > 0).astype(fairness.dtype)
 
-      sp_r, sp_rho, _ = local_optimizer.settle(sp_x, y)
+      sp_x, sp_r, sp_rho, _ = local_optimizer.settle(sp_x, y)
       omega = sp_omega - rmp_omega
       omega[np.abs(omega) < tolerance] = 0.0
     else:
@@ -238,7 +238,7 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
     rmp_omega = compute_offloaded_demand(y)
 
     if result.accepted_allocations:
-      sp_r, sp_rho, _ = local_optimizer.settle(sp_x, y)
+      sp_x, sp_r, sp_rho, _ = local_optimizer.settle(sp_x, y)
       omega = sp_omega - rmp_omega
       omega[np.abs(omega) < tolerance] = 0.0
 

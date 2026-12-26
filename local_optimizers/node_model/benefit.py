@@ -27,6 +27,7 @@ import numpy as np
 import pandas as pd
 
 import decentralized_auction
+import decentralized_gcaa
 import decentralized_greedy_rr
 from local_optimizers.node_model import runner
 from local_optimizers.node_model.instance import load_nodes, write_instance
@@ -36,6 +37,7 @@ ROWS = [(5, "random"), (10, "random"), (5, "overloaded"), (10, "overloaded")]
 LINEAR = {
   "one-shot": partial(decentralized_auction.run, detailed_init=True),
   "greedy-rr": decentralized_greedy_rr.run,
+  "gcaa": decentralized_gcaa.run,
   "hierarchical-one-shot": partial(runner.ALGORITHMS["hierarchical-one-shot"], detailed_init=True),
 }
 EXAMPLE = Path(__file__).parent / "example" / "config.json"

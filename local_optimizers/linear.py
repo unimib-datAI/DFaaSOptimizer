@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from models.sp import LSP, LSPr_x
+from models.sp import LSP, LSPr, LSPr_x
 from run_faasmacro import cache_fixed_welfare, combine_solutions, compute_social_welfare, solve_subproblem
 from run_faasmadea import compute_residual_capacity, start_additional_replicas
 from utils import run_log, step_time
@@ -12,18 +12,24 @@ log = run_log.logger(__name__)
 
 
 class Linear:
-  """``problem`` makes the plan of each node; ``grow`` is the rule that adds replicas."""
+  """``problem`` makes the plan of each node, ``grow`` is the rule that adds replicas, ``restricted``
+  the problem of each round: the replicas (``LSPr_x``), or also the traffic a node keeps (``LSPr``)."""
 
-  def __init__(self, problem=LSP, grow=start_additional_replicas):
-    self._problem, self._add_replicas = problem(), grow
+  def __init__(self, problem=LSP, grow=start_additional_replicas, restricted=LSPr_x):
+    self._problem, self._add_replicas, self._restricted = problem(), grow, restricted
     self.name = self._problem.name
 
   def plan(self, ctx, data):
     self.data, x, _, _, omega, r, rho, _, cost, condition, runtime = solve_subproblem(
       deepcopy(data), ctx.agents, self._problem, ctx.solver_name, ctx.general_options, ctx.parallelism)
-    restricted = LSPr_x()
-    self._welfare = cache_fixed_welfare(lambda y, sold: compute_social_welfare(
-      restricted, self.data, ctx.agents, ctx.solver_name, ctx.general_options, y, sold, ctx.parallelism, x))
+    restricted, fixed = self._restricted(), () if self._restricted is LSPr else (x,)
+
+    def welfare(y, sold):
+      return compute_social_welfare(
+        restricted, self.data, ctx.agents, ctx.solver_name, ctx.general_options, y, sold, ctx.parallelism, *fixed)
+
+    # GCAA solves LSPr in every round, also if nothing was sold: its measured times count it
+    self._welfare = cache_fixed_welfare(welfare) if fixed else welfare
     with step_time.untimed():
       log.debug("    sp: DONE  (%s; obj = %s; runtime = %s)", condition["tot"], cost["tot"], runtime["tot"])
     return x, omega, r, rho
@@ -36,10 +42,10 @@ class Linear:
     return requests, spare
 
   def settle(self, x, y):
-    (*_, r, rho), cost, condition, runtime = self._welfare(y, y.sum(axis=1))
+    (kept, *_, r, rho), cost, condition, runtime = self._welfare(y, y.sum(axis=1))
     with step_time.untimed():
       log.debug("        solve 'restricted problem': DONE (%s; obj: %s; runtime = %s)", condition, cost, runtime)
-    return r, rho, cost
+    return kept if self._restricted is LSPr else x, r, rho, cost
 
   def grow(self, requests, r, rho):
     return self._add_replicas(requests, r, self.data, rho)

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "experiments" / "harmonization"), str(ROOT)]
 
 import decentralized_auction  # noqa: E402
+import decentralized_gcaa  # noqa: E402
 import decentralized_greedy_rr  # noqa: E402
 import run_faasmacro  # noqa: E402
 import run_faasmadea  # noqa: E402
@@ -26,18 +27,19 @@ from local_optimizers.linear import Linear  # noqa: E402
 from local_optimizers.node_model import runner  # noqa: E402
 from local_optimizers.node_model.instance import write_instance  # noqa: E402
 from local_optimizers.node_model.optimizer import NodeModel  # noqa: E402
-from models.sp import LSP_detailed  # noqa: E402
+from models.sp import LSP, LSP_detailed, LSPr  # noqa: E402
 from remote_experiments.instances import load_materialized_instance  # noqa: E402
 from utils import communication  # noqa: E402
 
 DATA = ROOT / "tests" / "data" / "harmonization"
 INSTANCES = sorted(p for p in DATA.iterdir() if (p / "metadata.json").exists())
-# each algorithm with its linear optimizer that starts from LSP_detailed
+# each algorithm with the linear optimizer that starts from LSP_detailed and keeps that local traffic
 ALGORITHMS = {
   "one-shot": (decentralized_auction.run, {"detailed_init": True}),
   "greedy-rr": (decentralized_greedy_rr.run, {}),
   "hierarchical-one-shot": (
     partial(hierarchical.run, engine_class=IterativeHierarchicalAuctionEngine), {"detailed_init": True}),
+  "gcaa": (decentralized_gcaa.run, {"local_optimizer": Linear(LSP_detailed)}),
 }
 every_algorithm = pytest.mark.parametrize("algorithm", ALGORITHMS)
 
@@ -180,7 +182,8 @@ def test_prices_and_schedules_are_the_same(options, tmp_path):
 def test_the_name_of_the_optimizer_ends_the_name_of_the_method(algorithm, tmp_path):
   config = config_for(INSTANCES[0], tmp_path, steps=1)
   folder = run_old_formula(config, algorithm, functions_of(INSTANCES[0]))
-  method = {"one-shot": "MADEA-one-shot", "greedy-rr": "Greedy-RR"}.get(algorithm, algorithm) + "-old-formula"
+  names = {"one-shot": "MADEA-one-shot", "greedy-rr": "Greedy-RR", "gcaa": "FaaS-MAGCAA"}
+  method = names.get(algorithm, algorithm) + "-old-formula"
   assert list(pd.read_csv(folder / "obj.csv").columns) == [method]
   saved = json.loads((folder / "config.json").read_text())
   assert (saved["algorithm"], saved["local_reference"]) == (method, "old-formula")
@@ -229,10 +232,10 @@ class Witness(Linear):
 
   def settle(self, x, y):
     self.y = y.copy()
-    r, rho, cost = super().settle(x, y)
-    self.r, self.rho = r.copy(), rho.copy()
+    x, r, rho, cost = super().settle(x, y)
+    self.x, self.r, self.rho = x.copy(), r.copy(), rho.copy()
     self.costs.append(cost)
-    return r, rho, cost
+    return x, r, rho, cost
 
   def grow(self, requests, r, rho):
     self.check(self.x, self.y, r, rho)
@@ -281,6 +284,49 @@ def test_the_auction_goes_on_from_the_last_answers(tmp_path):
   costs, best = local_optimizer.costs, int(ending.split("; best it: ")[1].split(";")[0])
   assert best > 0 and min(costs) < costs[0]
   assert_same_decisions(folder, run_linear(config_for(INSTANCES[0], tmp_path / "b", steps=1), "one-shot"))
+
+
+class GcaaWitness(Witness):
+  """A seller hears one request at a time for each function, from the most useful."""
+
+  def accept(self, requests, spare, y, first=None):
+    assert first == "utility" and set(requests["d"]) <= {1}
+    assert not requests.duplicated(["j", "f"]).any()
+    served, spare = super().accept(requests, spare, y, first)
+    self.sales += len(served)
+    return served, spare
+
+  def settle(self, x, y):
+    self.check(x, self.y, self.r)
+    answer = super().settle(x, y)
+    self.taken_back += (answer[0] - x).clip(0).sum()
+    return answer
+
+
+def test_gcaa_goes_on_from_the_last_answers(tmp_path):
+  """Its own linear optimizer decides again, after each round, what the nodes keep: some take back
+  traffic they had offered."""
+  def config(folder):
+    return {**config_for(INSTANCES[0], tmp_path / folder, steps=1), "max_iterations": 20}
+  witness = GcaaWitness(LSP, restricted=LSPr)
+  witness.sales = witness.taken_back = 0
+  folder = Path(decentralized_gcaa.run(config("a"), 0, True, True, local_optimizer=witness))
+  expected = Path(decentralized_gcaa.run(config("b"), 0, True, True))
+  assert_same_decisions(folder, expected)
+  assert list(pd.read_csv(expected / "obj.csv").columns) == ["FaaS-MAGCAA"]
+  assert witness.sales > 0 and witness.taken_back > 0
+
+
+def test_gcaa_buyers_can_see_the_capacity_really_left(tmp_path):
+  """By default a seller still advertises what it has already sold: its buyers insist until the last round."""
+  def outcome(**option):
+    config = {**config_for(INSTANCES[0], tmp_path / str(len(option)), steps=1), "max_iterations": 20}
+    config["solver_options"]["gcaa"].update(option)
+    folder = Path(decentralized_gcaa.run(config, 0, True, True))
+    return pd.read_csv(folder / "obj.csv").iloc[0, 0], pd.read_csv(folder / "termination_condition.csv").iloc[0, -1]
+  (value, ending), (better, sooner) = outcome(), outcome(residual_blackboard=True)
+  assert ending.startswith("max iterations reached") and not sooner.startswith("max iterations reached")
+  assert better > value
 
 
 class HierarchicalWitness(Witness):
@@ -421,8 +467,8 @@ def test_the_sellers_have_the_last_word(accepted, algorithm, tmp_path, monkeypat
   monkeypatch.setattr(LegacyNodes, "__call__", different)
   config = config_for(INSTANCES[0], tmp_path, steps=1)
   folder = run_old_formula(config, algorithm, functions_of(INSTANCES[0]))
-  # a buyer of Greedy-RR never asks for more than what is announced
-  assert any(changed) or (algorithm, accepted) == ("greedy-rr", "more")
+  # a buyer of Greedy-RR never asks for more than what is announced, one of GCAA for one request
+  assert any(changed) or (algorithm in ("greedy-rr", "gcaa") and accepted == "more")
   assert pd.read_csv(folder / "LSPc_detailed_fwd_solution.csv").iloc[0].sum() > 0
 
 
@@ -563,6 +609,7 @@ def test_the_rounds_are_the_same_on_random_federations(seed, algorithm, tmp_path
   def config(name):
     config = config_of(nodes, tmp_path / name)
     config["solver_options"]["auction"].update(options)
+    config["solver_options"]["gcaa"].update({name: options[name] for name in ("latency_weight", "fairness_weight")})
     return config
 
   assert_same_decisions(run_old_formula(config("b"), algorithm, 3), run_linear(config("a"), algorithm))
@@ -670,7 +717,7 @@ def test_the_plan_is_sound(seed, algorithm, tmp_path, monkeypatch):
   monkeypatch.setattr(communication, "begin_round", rounds.append)  # only counts messages, off here
   method = partial(runner.run, algorithm=ALGORITHMS[algorithm][0])
   out, (step,) = run_nodes(nodes, tmp_path, runner=method)
-  assert step["rounds"] == len(rounds)
+  assert step["rounds"] == len(rounds) or algorithm == "gcaa"  # it does not count its messages
   names = list(nodes["functions"])
   # the report is about the plan in the files
   saved = pd.read_csv(out / "LSPc_solution.csv").iloc[0]

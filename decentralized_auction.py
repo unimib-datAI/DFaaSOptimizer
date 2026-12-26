@@ -203,7 +203,7 @@ def _solve_step(ctx, t: int, data: dict, *, rules: dict, refinement, detailed_in
           if rmp_omega[n,f] > 0:
             fairness[n,f] += 1
       # -- solve "restricted problem"
-      sp_r, sp_rho, spr_obj = local_optimizer.settle(sp_x, y)
+      sp_x, sp_r, sp_rho, spr_obj = local_optimizer.settle(sp_x, y)
       # -- update solution
       for i in range(Nn):
         for f in range(Nf):

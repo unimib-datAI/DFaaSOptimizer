@@ -9,6 +9,7 @@ neighbour and how many to the cloud. The algorithm does not change:
 | `MADEA-one-shot-node-model` | `decentralized_auction.py` | `MADEA-one-shot-detailed` |
 | `Greedy-RR-node-model` | `decentralized_greedy_rr.py` | `Greedy-RR` |
 | `hierarchical-one-shot-node-model` | `hierarchical_auction/runner.py` | `hierarchical-one-shot-detailed` |
+| `FaaS-MAGCAA-node-model` | `decentralized_gcaa.py` | `FaaS-MAGCAA` |
 
 What changes is the answer of each node:
 
@@ -37,7 +38,7 @@ cargo build --release --locked
 # here; solver_options.node_model.command in the configuration is the path of nanofaas-sim (default: from PATH)
 PATH="$PATH:/path/to/nanofaas-simulator-rust/target/release" \
   uv run python -m local_optimizers.node_model.runner \
-    -c local_optimizers/node_model/example/config.json    # --algorithm greedy-rr or hierarchical-one-shot for the others
+    -c local_optimizers/node_model/example/config.json    # --algorithm greedy-rr, hierarchical-one-shot or gcaa for the others
 ```
 
 Three nodes and two functions, for two time steps. In the first step the first node is asked for more than
@@ -112,7 +113,25 @@ The auction is a little better in six of the eight values and needs 10-12 rounds
 0.001, a single case by 0.02 at most, for better or for worse). Its higher levels sell something in about half of
 the cases, but to the same direct neighbours that the first level reaches.
 
-With all three, neighbours never made one of these cases worse. "Over a limit" is by more than 10%: the model is
+`FaaS-MAGCAA-node-model`, on the same cases and with at most 100 rounds:
+
+| Cases | Alone | With neighbours | Requests lost | Functions over a limit | Longest p95 |
+|---|---:|---:|---:|---:|---:|
+| 5 functions, random loads | 0.66 / 0.66 | 0.73 / 0.71 | 0% | 3% | 1.3 s |
+| 10 functions, random loads | 0.50 / 0.58 | 0.60 / 0.64 | 0% | 3% | 1.5 s |
+| 5 functions, two nodes overloaded | 0.67 / 0.41 | 0.75 / 0.47 | 0% | 1% | 1.3 s |
+| 10 functions, two nodes overloaded | 0.51 / 0.33 | 0.63 / 0.38 | 0% | 2% | 1.4 s |
+
+It sells less than the auction, for reasons that are in the algorithm and not in the nodes:
+
+- a node never opens new places for its neighbours: it only sells what its own containers have left;
+- a buyer asks for one request (a `flow_step`) per function in each round, always from its best neighbour, and
+  the capacity it sees also counts what that neighbour has already sold. When the neighbour is full it is
+  refused until the rounds end, and never asks another one. With `"residual_blackboard": true` in
+  `solver_options.gcaa` it sees the capacity really left: 0.75 / 0.72, 0.61 / 0.65, 0.75 / 0.47 and 0.64 / 0.39,
+  in 27-38 rounds.
+
+With all four, neighbours never made one of these cases worse. "Over a limit" is by more than 10%: the model is
 wrong by a few percent.
 
 The plans of `MADEA-one-shot-detailed` on the same cases, with its replicas as places of one container:
@@ -129,12 +148,13 @@ above: it respects neither the limits of the functions nor the 80% of the CPUs, 
 slow answer. With two overloaded nodes it loses about 40% of the requests and each request is worth half; `value`
 hides it, because most of its pairs are on the three idle nodes.
 
-The three methods take about 0.2 s with 5 functions and 0.5-0.6 s with 10, if the nodes work in parallel
-(Apple M3 Pro, without the final check).
+The first three methods take about 0.2 s with 5 functions and 0.5-0.6 s with 10, if the nodes work in parallel
+(Apple M3 Pro, without the final check). `FaaS-MAGCAA-node-model` takes 1-3 s, because of its 100 rounds.
 
 ## Limits
 
-- Costs were measured with quotas of 0.5, 1 and 2 CPUs, never below 0.5.
+- With quotas of 0.2 and 0.4 CPUs the simulator was compared with real nodes one function at a time only: mean error
+  on the p95 of 9% on Intel, 11% on AMD and 5% on ARM. Several functions together were measured from 0.5 up.
 - What a node sells is bounded by the limits of its functions, not by the requests it may lose: with a `p95_max_s`
   longer than `deadline_s` a neighbour can make things worse.
 - There is no network time: a far neighbour can only be made less convenient with `latency_weight`.

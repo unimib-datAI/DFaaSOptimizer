@@ -8,7 +8,7 @@
   "run_time_step": 1,
   "checkpoint_interval": 1,
   "plot_interval": 100,
-  "max_iterations": 20,
+  "max_iterations": 100,
   "patience": 10,
   "solver_name": "none",
   "limits": {
@@ -19,6 +19,7 @@
   "solver_options": {
     "general": {"use_dp": true},
     "auction": {"epsilon": 0.01, "eta": 0.0, "zeta": 0.0, "latency_weight": 0.0, "fairness_weight": 0.0, "unit_bids": false},
+    "gcaa": {"unit_bids": true, "epsilon": 0.01, "latency_weight": 0.0, "fairness_weight": 0.0},
     "node_model": {"command": "nanofaas-sim"}
   }
 }

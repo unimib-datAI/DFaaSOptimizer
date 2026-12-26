@@ -14,6 +14,7 @@ from pathlib import Path
 import pandas as pd
 
 import decentralized_auction
+import decentralized_gcaa
 import decentralized_greedy_rr
 import hierarchical_auction.runner
 from hierarchical_auction.iterative_engine import IterativeHierarchicalAuctionEngine
@@ -25,6 +26,7 @@ from utils.common import load_configuration
 ALGORITHMS = {
   "one-shot": decentralized_auction.run,
   "greedy-rr": decentralized_greedy_rr.run,
+  "gcaa": decentralized_gcaa.run,
   "hierarchical-one-shot": partial(
     hierarchical_auction.runner.run, engine_class=IterativeHierarchicalAuctionEngine),
 }
