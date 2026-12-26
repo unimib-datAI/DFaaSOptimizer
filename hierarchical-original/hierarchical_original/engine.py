@@ -253,9 +253,16 @@ class _ManuscriptAuction:
   @step_time.parallel
   def _prices(self, level, structures, tokens, prices):
     eta = self.engine._get_eta(level) if self.eta is None else self.eta
+    # Free tokens change on every round, even when the structures are reused.
+    on_device = self.engine._aggregate_cuda(structures, tokens.tokens, "indicative_tokens")
     for root, structure in step_time.timed(structures.items(), key=lambda item: item[0]):
       structure.structure_price = compute_structure_price(
-        structure, prices, tokens.tokens, eta, epsilon=self.epsilon
+        structure,
+        prices,
+        tokens.tokens,
+        eta,
+        epsilon=self.epsilon,
+        token_sum=structure.indicative_tokens if on_device else None,
       )
 
   def _offers(self, level, structures, result, tokens, prices) -> list[TokenRequest]:

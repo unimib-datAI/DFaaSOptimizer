@@ -37,6 +37,20 @@ The runner always uses the Section IV.B auction. The saved fields
 `hierarchy_method` and `hierarchy_policy` identify the canonical method and
 the manuscript implementation. Input configurations remain unchanged.
 
+## CUDA aggregation
+
+Set `solver_options.general.compute_device` to `"cuda"` and run with
+`uv run --locked --group gpu`. The `dp_device` option controls the local
+dynamic programming solver independently.
+
+All twelve methods use the same CUDA kernel for residual demand and free
+tokens. Each round recomputes the token totals in `int64`. Pricing uses
+these totals directly, with no second token sum on the CPU. The repository
+dispatches each reduction to CUDA for at least 500 structures, 250,000
+node memberships and 5 functions, with a working set of at most 64 MiB
+and `int64` or `float64` inputs. Other cases, including the 30-node
+example, use CPU aggregation.
+
 ## Methods
 
 | Name | First-level coordination | Rounds at each higher level | Local plan or final refinement |
@@ -115,3 +129,12 @@ uv run --locked python -m pytest -q hierarchical-original/tests
 The tests cover all twelve methods, the CLI, overlap, role constraints,
 replica growth, time limits, and displacement of earlier reservations.
 The 19-node appendix case checks both orderings of the competing buyers.
+
+To compare token sums and structure prices with the CPU on an NVIDIA GPU,
+run the following test. For a simulation, replace `DFAAS_TEST_CUDA=1`
+with `NUMBA_ENABLE_CUDASIM=1`.
+
+```sh
+DFAAS_TEST_CUDA=1 uv run --locked --group gpu python -m pytest -q \
+  hierarchical-original/tests/test_original_token_aggregation.py
+```

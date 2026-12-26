@@ -25,6 +25,7 @@ class Structure:
 
   residual_demand: FloatArray = field(init=False)
   structure_price: FloatArray = field(init=False)
+  indicative_tokens: np.ndarray | None = field(init=False, default=None, repr=False)
 
   def __post_init__(self) -> None:
     self.residual_demand = np.zeros(self.num_functions, dtype=float)
@@ -121,6 +122,8 @@ def compute_structure_price(
   node_tokens: FloatArray,
   eta: float,
   epsilon: float = 1e-6,
+  *,
+  token_sum: np.ndarray | None = None,
 ) -> FloatArray:
   """Compute structure-level execution price (Eq.27).
 
@@ -134,8 +137,9 @@ def compute_structure_price(
 
   avg_price = node_prices[members, :].mean(axis=0)
   omega = structure.residual_demand
-  tokens_sum = node_tokens[members, :].sum(axis=0)
-  congestion = omega / (omega + tokens_sum + epsilon)
+  if token_sum is None:
+    token_sum = node_tokens[members, :].sum(axis=0)
+  congestion = omega / (omega + token_sum + epsilon)
   return np.maximum(avg_price + eta * congestion, 0.0)
 
 
