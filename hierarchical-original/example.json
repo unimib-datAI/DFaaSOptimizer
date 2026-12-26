@@ -1,0 +1,58 @@
+{
+  "base_solution_folder": "solutions/hierarchical-original",
+  "verbose": 0,
+  "seed": 1,
+  "max_steps": 1,
+  "min_run_time": 0,
+  "max_run_time": 1,
+  "run_time_step": 1,
+  "solver_name": "appsi_highs",
+  "solver_options": {
+    "general": {
+      "use_dp": true,
+      "dp_device": "cpu",
+      "compute_device": "cpu",
+      "algorithm_time_limit": 100000.0
+    },
+    "auction": {
+      "eta": 0.0,
+      "epsilon": 0.001,
+      "zeta": 0.01,
+      "latency_weight": 0.0,
+      "fairness_weight": 0.0,
+      "unit_bids": true
+    },
+    "frankwolfe": {
+      "iterations": 12,
+      "kappa": 10.0,
+      "smoothing": 1.0,
+      "max_rounds": 3
+    },
+    "madea_pg": {
+      "max_sweeps": 5,
+      "epsilon": 1e-06,
+      "time_limit_per_node": 0.25
+    },
+    "coordinator": {
+      "sorting_rule": "product"
+    },
+    "update_neighborhood": false,
+    "start_from_last_pi": false,
+    "use_detailed_pi": false
+  },
+  "checkpoint_interval": 1,
+  "max_iterations": 5,
+  "plot_interval": 100,
+  "patience": 10,
+  "sw_patience": 200,
+  "limits": {
+    "instance_type": "materialized",
+    "path": "tests/data/harmonization/cilic-europe30-v1-delaunay__huawei-d1-f5-n30-t144x10m-ln1.6-0.5-s1-s1",
+    "load": {
+      "trace_type": "fixed_sum"
+    }
+  },
+  "max_cycles": 2,
+  "max_hierarchy_depth": 3,
+  "hierarchy_eta": 0.3
+}
