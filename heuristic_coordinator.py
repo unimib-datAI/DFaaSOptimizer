@@ -1,7 +1,8 @@
 from abc import ABC, abstractmethod
-from typing import Tuple
+from typing import Callable, Tuple
 import pandas as pd
 import numpy as np
+from local_optimizers import LocalOptimizer
 from utils import step_time
 
 
@@ -202,3 +203,56 @@ class GreedyCoordinator(HeuristicCoordinator):
       )
     }
     return solution
+
+
+SLOTS = 1000  # of the room of a node, for the coordinators that count whole replicas
+
+
+def _announced(data: dict, omega: np.array, spare: np.array) -> dict:
+  """The problem of the coordinator with what the nodes announce: how many more requests of each
+  function a node can serve, each function alone. All together they share its room: a request takes
+  ``SLOTS / spare`` slots, that are the replicas, and the memory is the number of slots."""
+  Nn, Nf = omega.shape
+  nodes, functions = range(1, Nn + 1), range(1, Nf + 1)
+
+  def table(values):
+    return {(n, f): values[n - 1, f - 1] for n in nodes for f in functions}
+
+  slots = np.divide(SLOTS, spare, out=np.full(spare.shape, np.inf), where=spare > 0)
+  empty, load = np.zeros((Nn, Nf), dtype=int), data[None]["incoming_load"]
+  return {None: {
+    **data[None], "omega_bar": table(omega), "x_bar": table(empty), "r_bar": table(empty),
+    "z_bar": {key: load[key] - wanted for key, wanted in table(omega).items()},  # not for the coordinator
+    "demand": table(slots), "max_utilization": dict.fromkeys(functions, 1),
+    "memory_requirement": dict.fromkeys(functions, 1), "memory_capacity": dict.fromkeys(nodes, SLOTS),
+  }, "sp_rho": np.full(Nn, float(SLOTS))}
+
+
+def assign_with_answers(
+    data: dict, x: np.array, omega: np.array, r: np.array, solve: Callable, local_optimizer: LocalOptimizer
+  ) -> np.array:
+  """What the coordinator (``solve``: greedy or MILP) assigns, when the nodes have the last word: it
+  knows how much each one wants to forward and announces it can serve, and gives to others what a
+  node refuses."""
+  y, closed = np.zeros((*x.shape[:1], *x.shape)), np.zeros(x.shape, dtype=bool)
+  while True:
+    _, spare, _ = local_optimizer.capacity(x, y, r)
+    # nobody buys and sells the same function
+    left = np.where(y.sum(axis=0) > 0, 0.0, omega - y.sum(axis=1))
+    spare = np.where(closed | (y.sum(axis=1) > 0), 0.0, spare)
+    if not (left.any() and spare.any()):
+      return y
+    plan = np.floor(np.reshape(solve(_announced(data, left, spare))["y"], y.shape) + 1e-6)
+    i, j, f = np.nonzero(plan)
+    if len(i) == 0:
+      return y
+    with step_time.untimed():
+      requests = pd.DataFrame({
+        "i": i, "j": j, "f": f, "d": plan[i, j, f],
+        "score": [data[None]["beta"][(a + 1, b + 1, c + 1)] for a, b, c in zip(i, j, f)],
+      })
+    served, _ = local_optimizer.accept(requests, spare, y, first="score")
+    quantity = served["d"].to_numpy(dtype=float)
+    y[i, j, f] += quantity
+    refused = quantity < plan[i, j, f]
+    closed[j[refused], f[refused]] = True

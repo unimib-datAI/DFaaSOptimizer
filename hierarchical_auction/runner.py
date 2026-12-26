@@ -103,13 +103,14 @@ def run(
   local_optimizer: LocalOptimizer | None = None,
 ) -> str:
   # how each node decides (local_optimizers): by default the linear problems, with these options
-  if local_optimizer is not None and (refine_welfare or detailed_init):
-    raise ValueError("local_optimizer excludes refine_welfare and detailed_init")
+  if local_optimizer is not None and detailed_init:
+    raise ValueError("local_optimizer excludes detailed_init")
   method = "HierarchicalOneShotPG" if refine_welfare else "HierarchicalAuction"
   if detailed_init or local_optimizer is not None:
     if "opt_solution_folder" in config:
       raise ValueError("this local optimizer does not support opt_solution_folder")
-    method = f"hierarchical-one-shot-{'detailed' if detailed_init else local_optimizer.name}"
+    method = ("hierarchical-one-shot-detailed" if detailed_init else
+              f"hierarchical-one-shot-{'pg-' if refine_welfare else ''}{local_optimizer.name}")
     config = {**config, "algorithm": method,
               "local_reference": "LSP_detailed" if detailed_init else local_optimizer.name}
   if refine_welfare:
@@ -288,6 +289,7 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, auction_options: dict,
     from madea_pg import refine_solution
     incumbent, refined = refine_solution(
       sp_data, incumbent, ctx.config, time_limit - step_time.current_modelled(),
+      local_optimizer=local_optimizer, last=(sp_x, y, sp_r),
     )
     refinement.append({"time": t, **refined,
                        "hierarchy_rounds": it + 1,

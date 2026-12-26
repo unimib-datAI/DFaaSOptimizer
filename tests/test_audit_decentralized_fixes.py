@@ -8,6 +8,7 @@ import pytest
 import decentralized_bestresponse as br
 import decentralized_potentialgame as pg
 from heuristic_coordinator import GreedyCoordinator
+from local_optimizers import linear
 from models.sp import LSP_pg
 from test_review_distributed_regressions import _two_node_data
 from utils import run_frame, step_time
@@ -107,14 +108,14 @@ def _sequential_step(module, ctx):
 def test_sequential_methods_use_algorithm_budget_not_solver_limit(module, monkeypatch):
   elapsed = [0.]
   monkeypatch.setattr(step_time, "perf_counter", lambda: elapsed[0])
-  solve = module.solve_subproblem
+  solve = linear.solve_subproblem
 
   def initialization(*args, **kwargs):
     result = solve(*args, **kwargs)
     elapsed[0] += 2.
     return result
 
-  monkeypatch.setattr(module, "solve_subproblem", initialization)
+  monkeypatch.setattr(linear, "solve_subproblem", initialization)
   clock = step_time.start_step()
   try:
     result = _sequential_step(module, _sequential_context())

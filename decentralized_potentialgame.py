@@ -1,3 +1,6 @@
+from decentralized_bestresponse import negotiated_row
+from local_optimizers import LocalOptimizer, named
+from local_optimizers.linear import Linear
 from run_faasmacro import (
   parallel_solver_run,
   solve_subproblem,
@@ -200,14 +203,15 @@ def node_move(
     epsilon: float,
     propose_fn: Callable,
     tolerance: float,
-    *, integer_flows: bool = False,
+    *, integer_flows: bool = False, local_optimizer: LocalOptimizer | None = None,
   ) -> Tuple[bool, float, dict, float]:
   """One better-response move. Rules that keep Phi an exact potential:
   the mover keeps serving committed inbound flows (enforced by LSP_pg via
   y_bar) and only claims advertised residual capacity of its neighbours.
   The move is committed iff the TRUE utility (per-pair beta) improves by
   more than epsilon; x, y, r are mutated in place only on acceptance.
-  Moves also respect the FRALB no-ping-pong constraint (see inline note)."""
+  Moves also respect the FRALB no-ping-pong constraint (see inline note).
+  With a ``local_optimizer`` the sellers say what is left, and have the last word."""
   Nf = sp_data[None]["Nf"][None]
   memory_bids = {"i": [], "j": [], "f": []}
   neighbours = set(int(j) for j in np.nonzero(neighborhood[i, :])[0])
@@ -217,7 +221,10 @@ def node_move(
   # residual capacity visible to i, with its own row released
   y_trial = np.array(y, dtype=float)
   y_trial[i, :, :] = 0.0
-  _, ledger, _ = compute_residual_capacity(x, y_trial, r, sp_data)
+  if local_optimizer is None:
+    _, ledger, _ = compute_residual_capacity(x, y_trial, r, sp_data)
+  else:
+    _, ledger, _ = local_optimizer.capacity(x, y_trial, r)
   if integer_flows:
     ledger = np.floor(ledger + 1e-9)
   # FRALB no-ping-pong (validate_centralized_solution): a node must not both
@@ -248,6 +255,12 @@ def node_move(
   z_new = compute_z(x_new, y_new, sp_data)
   u_new = compute_node_utility(i, x_new, y_new, z_new, sp_data)
   delta_u = u_new - u_old
+  if delta_u > epsilon and local_optimizer is not None:
+    new_row = negotiated_row(i, new_row, y, _beta_row(i, sp_data), ledger, local_optimizer)
+    y_new[i, :, :] = new_row
+    z_new = compute_z(x_new, y_new, sp_data)
+    delta_u = compute_node_utility(i, x_new, y_new, z_new, sp_data) - u_old
+    local_optimizer.withdraw(y_new if delta_u > epsilon else y)
   accepted = delta_u > epsilon
   if accepted:
     communication.pg_commit(i, y[i, :, :], new_row)
@@ -280,6 +293,14 @@ def node_move(
   return accepted, float(delta_u), memory_bids, runtime
 
 
+def _beta_row(i: int, sp_data: dict) -> np.array:
+  values = sp_data[None]
+  return np.array([
+    [values["beta"].get((i + 1, j + 1, f + 1), 0) for f in range(values["Nf"][None])]
+    for j in range(values["Nn"][None])
+  ], dtype=float)
+
+
 def potential_game_sweep(
     x: np.array,
     y: np.array,
@@ -292,6 +313,7 @@ def potential_game_sweep(
     order: str,
     rng: np.random.Generator,
     propose_fn: Callable,
+    local_optimizer: LocalOptimizer | None = None,
   ) -> Tuple[int, float, pd.DataFrame, float]:
   """Gauss-Seidel sweep of better-response moves. Every accepted move raises
   the exact potential Phi by more than epsilon, so sweeps terminate."""
@@ -309,7 +331,7 @@ def potential_game_sweep(
   for i in node_order:
     accepted, delta_u, bids, runtime = node_move(
       i, x, y, r, sp_data, neighborhood, rho, epsilon, propose_fn, tolerance,
-      integer_flows=PYO_VAR_TYPE is pyo.NonNegativeIntegers,
+      integer_flows=PYO_VAR_TYPE is pyo.NonNegativeIntegers, local_optimizer=local_optimizer,
     )
     proposal_runtime += runtime
     if accepted:
@@ -376,7 +398,10 @@ def _run(
     fixed_x: bool = False,
     log_on_file: bool = False,
     disable_plotting: bool = False,
+    local_optimizer: LocalOptimizer | None = None,
   ) -> str:
+  if local_optimizer is not None and (detailed_init or fixed_x):
+    raise ValueError("local_optimizer excludes detailed_init and fixed_x")
   if fixed_x and not detailed_init:
     raise ValueError("fixed_x requires LSP_detailed initialization")
   if detailed_init:
@@ -386,29 +411,34 @@ def _run(
   if fixed_x:
     config = {**config, "pg_fixed_x": True}
   options = dict(config["solver_options"].get(options_key, {}))
+  method_name, config = named(method_name, config, local_optimizer)
   return run_frame.run(
     config, parallelism, log_on_file=log_on_file, disable_plotting=disable_plotting,
     method=method_name, outputs=run_frame.LSP_OUTPUTS,
     solve_step=partial(_solve_step, detailed_init=detailed_init, fixed_x=fixed_x, epsilon=options.get("epsilon", 1e-6), order=order,
-                       rng=np.random.default_rng(config["seed"])),
+                       rng=np.random.default_rng(config["seed"]), local_optimizer=local_optimizer),
   )
 
 
-def _solve_step(ctx, t: int, data: dict, *, epsilon: float, order: str, rng, detailed_init=False, fixed_x=False) -> run_frame.StepResult:
+def _decide_again(node, most, y, data, solver_name, options, parallelism, *, model):
+  """The rule of ``Linear``: the node chooses again its traffic, replicas and what it offers."""
+  return propose_node_move(node, most, y, data, model, solver_name, options, parallelism)[:3]
+
+
+def _solve_step(ctx, t: int, data: dict, *, epsilon: float, order: str, rng, detailed_init=False, fixed_x=False,
+                local_optimizer: LocalOptimizer | None = None) -> run_frame.StepResult:
   """One step: sequential sweeps run on the step clock (wall time minus observers);
   the local initialization is a parallel phase."""
   Nn, Nf, tolerance = ctx.Nn, ctx.Nf, ctx.tolerance
   time_limit = ctx.time_limit
-  loadt = data[None]["incoming_load"]
   fixed = ctx.reference is not None
-  sp_data = ctx.step_data(data, t)
-  sp = LSP_detailed() if detailed_init else LSP_fixedr() if fixed else LSP()
-  pg_model = LSP_pg_fixedx() if fixed_x else LSP_pg_fixedr() if fixed else LSP_pg()
-  (
-    sp_data, sp_x, _, _, _, sp_r, sp_rho, _, _, _, sp_runtime
-  ) = solve_subproblem(
-    sp_data, ctx.agents, sp, ctx.solver_name, ctx.general_options, ctx.parallelism
-  )
+  if local_optimizer is None:
+    pg_model = LSP_pg_fixedx() if fixed_x else LSP_pg_fixedr() if fixed else LSP_pg()
+    local_optimizer = Linear(
+      LSP_detailed if detailed_init else LSP_fixedr if fixed else LSP, start_additional_replicas,
+      respond=partial(_decide_again, model=pg_model))
+  sp_x, _, sp_r, sp_rho = local_optimizer.plan(ctx, ctx.step_data(data, t))
+  sp_data = local_optimizer.data
   x = np.array(sp_x, dtype=float)
   if fixed_x:
     sp_data[None]["x_bar"] = {(i + 1, f + 1): float(x[i, f])
@@ -418,10 +448,8 @@ def _solve_step(ctx, t: int, data: dict, *, epsilon: float, order: str, rng, det
   y = np.zeros((Nn, Nn, Nf))
 
   def propose_fn(node, omega_ub_row):
-    return propose_node_move(
-      node, omega_ub_row, y, sp_data, pg_model,
-      ctx.solver_name, ctx.general_options, ctx.parallelism,
-    )
+    started = step_time.now()
+    return *local_optimizer.respond(node, omega_ub_row, x, y, r), step_time.now() - started
 
   it = 0
   stop_searching = False
@@ -446,7 +474,7 @@ def _solve_step(ctx, t: int, data: dict, *, epsilon: float, order: str, rng, det
     n_accepted, delta_phi, memory_bids, _ = (
       potential_game_sweep(
         x, y, r, sp_data, ctx.neighborhood, rho, epsilon, tolerance,
-        order, rng, propose_fn,
+        order, rng, propose_fn, local_optimizer if local_optimizer.accept_grows else None,
       )
     )
     additional_replicas = np.zeros((Nn, Nf))
@@ -456,9 +484,7 @@ def _solve_step(ctx, t: int, data: dict, *, epsilon: float, order: str, rng, det
       # recompute rho before the market or it would allocate stale slack
       rho = compute_rho(r, sp_data)
       if (rho > 0).any():
-        additional_replicas, rho = start_additional_replicas(
-          memory_bids, r, sp_data, rho
-        )
+        additional_replicas, rho = local_optimizer.grow(memory_bids, r, rho)
         r += additional_replicas
     with step_time.untimed():
       phi = compute_centralized_objective(
@@ -486,10 +512,9 @@ def _solve_step(ctx, t: int, data: dict, *, epsilon: float, order: str, rng, det
     with step_time.untimed():
       path = Path(ctx.folder) / "pg_diagnostics.csv"
       pd.DataFrame(trace).to_csv(path, mode="a", header=not path.exists(), index=False)
-  csol, objective = run_frame.snapshot(
-    sp_data, Nn, Nf, sp_data, loadt, x, r, rho,
-    None, y, None, None, None, None
-  )
+  with step_time.untimed():
+    csol = local_optimizer.solution(x, y, r, rho)
+    objective = run_frame.score(sp_data, csol)
   return run_frame.StepResult(
     solutions={"LSP": csol["sp"], "LSPc": csol["sp"]},
     objective=objective,
@@ -498,20 +523,21 @@ def _solve_step(ctx, t: int, data: dict, *, epsilon: float, order: str, rng, det
   )
 
 
-def run_pg_s(config, parallelism, log_on_file=False, disable_plotting=False):
+def run_pg_s(config, parallelism, log_on_file=False, disable_plotting=False, *, local_optimizer=None):
   return _run(config, parallelism, order="fixed",
               method_name="FaaS-MAPG-S", options_key="pg_s",
-              log_on_file=log_on_file, disable_plotting=disable_plotting)
+              log_on_file=log_on_file, disable_plotting=disable_plotting, local_optimizer=local_optimizer)
 
 
-def run_pg_r(config, parallelism, log_on_file=False, disable_plotting=False, *, detailed_init=False, fixed_x=False):
+def run_pg_r(config, parallelism, log_on_file=False, disable_plotting=False, *, detailed_init=False, fixed_x=False,
+             local_optimizer=None):
   method = "FaaS-MAPG-R-detailed" if detailed_init else "FaaS-MAPG-R"
   if fixed_x:
     method += "-fixed-x"
   return _run(config, parallelism, order="random",
               method_name=method,
               options_key="pg_r", detailed_init=detailed_init, fixed_x=fixed_x,
-              log_on_file=log_on_file, disable_plotting=disable_plotting)
+              log_on_file=log_on_file, disable_plotting=disable_plotting, local_optimizer=local_optimizer)
 
 
 if __name__ == "__main__":

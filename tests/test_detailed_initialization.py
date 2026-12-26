@@ -47,8 +47,7 @@ def test_detailed_variants_keep_feasible_artifacts_and_local_reference(name, mod
   config['max_iterations'] = 3
   original = deepcopy(config)
   initial = []
-  owner = module if hasattr(module, 'solve_subproblem') else linear
-  solve = owner.solve_subproblem
+  solve = linear.solve_subproblem
 
   def record(data, agents, model, *args, **kwargs):
     result = solve(data, agents, model, *args, **kwargs)
@@ -57,7 +56,7 @@ def test_detailed_variants_keep_feasible_artifacts_and_local_reference(name, mod
     assert model.name != 'LSP'
     return result
 
-  monkeypatch.setattr(owner, 'solve_subproblem', record)
+  monkeypatch.setattr(linear, 'solve_subproblem', record)
   folder = Path(runner(name)(config, workers, log_on_file=True, disable_plotting=True))
   assert config == original
   saved = json.loads((folder/'config.json').read_text())

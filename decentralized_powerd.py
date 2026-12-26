@@ -4,8 +4,8 @@ from run_faasmacro import (
 from run_faasmadea import (
   VAR_TYPE,
 )
-from decentralized_diffusion import assignment_step, named
-from local_optimizers import LocalOptimizer
+from decentralized_diffusion import assignment_step
+from local_optimizers import LocalOptimizer, named
 from utils.centralized import (
   ping_pong_forbidden_hosts
 )

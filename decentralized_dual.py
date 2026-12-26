@@ -8,8 +8,8 @@ from utils import run_frame, step_time
 import numpy as np
 import pandas as pd
 
-from decentralized_diffusion import evaluate_assignments, named
-from local_optimizers import LocalOptimizer
+from decentralized_diffusion import evaluate_assignments
+from local_optimizers import LocalOptimizer, named
 from local_optimizers.linear import Linear
 from models.sp import LSP, LSP_fixedr, LSPr, LSPr_fixedr
 from run_faasmacro import parallel_solver_run

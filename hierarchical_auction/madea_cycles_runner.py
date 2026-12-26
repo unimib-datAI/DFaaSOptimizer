@@ -68,8 +68,8 @@ def _run(
   """Shared cycle orchestration; variants select an engine and output column, and the
   ``name`` of the results with a ``local_optimizer`` (how each node decides, by default the
   linear problems with these options)."""
-  if local_optimizer is not None and (refine_welfare or detailed_init):
-    raise ValueError("local_optimizer excludes refine_welfare and detailed_init")
+  if local_optimizer is not None and detailed_init:
+    raise ValueError("local_optimizer excludes detailed_init")
   if detailed_init or local_optimizer is not None:
     if "opt_solution_folder" in config:
       raise ValueError("this local optimizer does not support opt_solution_folder")
@@ -213,6 +213,7 @@ def _solve_step(ctx, t: int, data: dict, *, engine_class, max_cycles, auction_op
     from madea_pg import refine_solution
     state.best_centralized_solution, refined = refine_solution(
       sp_data, state.best_centralized_solution, ctx.config, time_limit - step_time.current_modelled(),
+      local_optimizer=local_optimizer, last=(sp_x, state.y, state.sp_r),
     )
     refinement.append({"time": t, **refined})
   state.total_runtime = step_time.current_modelled()

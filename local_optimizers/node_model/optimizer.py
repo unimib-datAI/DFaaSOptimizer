@@ -8,11 +8,10 @@ from __future__ import annotations
 from typing import Callable
 
 import numpy as np
-import pandas as pd
 
 from utils import step_time
 from utils.centralized import validate_centralized_solution
-from utils.faasmacro import compute_centralized_objective
+from utils.faasmacro import compute_centralized_objective, local_objective
 
 # (node, {function: load, alpha, elsewhere, gamma}, step, state) -> answer of `node-plan`
 Call = Callable[[int, dict, dict, "dict | None"], dict]
@@ -55,8 +54,12 @@ class NodeModel:
     if self.changed:
       with step_time.parallel_phase():
         for n in step_time.timed(sorted(self.changed)):
-          self._ask(n, {"settle": {"sold": self._named(self.sold[n])}})
+          self._ask(n, {"settle": {"sold": self._named(self.sold[n]), **self._left(n)}})
       self.changed.clear()
+
+  def _left(self, n: int) -> dict:
+    """What a seller must know of its buyers with the next question."""
+    return {"bought": self._named(self.returned.pop(n))} if n in self.returned else {}
 
   @staticmethod
   def _sellers(nodes):
@@ -75,37 +78,51 @@ class NodeModel:
   # -- the questions of the algorithm
 
   def plan(self, ctx, data):
-    """What each node keeps, as if it could sell the rest to its most convenient neighbour
-    (``LSP_detailed``), and what it would sell."""
     # The common checks compare the CPU with the quota. `node-plan` checks the memory: the one of a
     # container is not proportional to its concurrency.
     F = range(1, len(self.names) + 1)
     self.data = {None: {
       **data[None], "max_utilization": dict.fromkeys(F, 1.0), "memory_requirement": dict.fromkeys(F, 0),
     }}
-    load, gamma = _matrix(data, "incoming_load"), _matrix(data, "gamma")
-    alpha, elsewhere = _matrix(data, "alpha"), _best_neighbour(data)
-    self.steps.append({"value": -np.inf, "best": None, "terms": [{
+    self.steps.append({"value": -np.inf, "best": None})
+    return self.plan_again(np.zeros((len(ctx.agents), len(self.names))))
+
+  def plan_again(self, prices):
+    """What each node keeps, as if it could sell the rest to its most convenient neighbour
+    (``LSP_detailed``), and what it would sell."""
+    load, gamma = _matrix(self.data, "incoming_load"), _matrix(self.data, "gamma")
+    alpha, elsewhere = _matrix(self.data, "alpha"), _best_neighbour(self.data) - prices
+    nodes = range(len(load))
+    self.steps[-1]["terms"] = [{
       name: {
         "load": _whole(load[n, f]), "alpha": alpha[n, f],
         "elsewhere": max(elsewhere[n, f], -gamma[n, f]), "gamma": gamma[n, f],
       } for f, name in enumerate(self.names)
-    } for n in ctx.agents]})
-    self.answers: list[dict] = [{"state": None} for _ in ctx.agents]
+    } for n in nodes]
+    self.answers: list[dict] = [{"state": None} for _ in nodes]
     # nodes that opened places nobody was asked to use yet, and nodes to settle
     self.opened: set[int] = set()
     self.changed: set[int] = set()
+    # who asked each node to open places, and in which state it was
+    self.asked: set[tuple] = set()
+    # what the sellers still serve, if their buyers took back something
+    self.returned: dict[int, np.ndarray] = {}
     with step_time.parallel_phase():
-      for n in step_time.timed(ctx.agents):
+      for n in step_time.timed(nodes):
         self._ask(n, {"plan": {}})
     x = self._table("state", "kept")
-    self.sold = np.zeros(x.shape)
-    return x, np.where(elsewhere > -gamma, load - x, 0.0), self._table("state", "concurrency"), self._memory()
+    self.sold, self.offered = np.zeros(x.shape), np.where(elsewhere > -gamma, load - x, 0.0)
+    return x, self.offered.copy(), self._table("state", "concurrency"), self._memory()
 
   def capacity(self, x, y, r):
     self._settle()
-    load, spare = x + y.sum(axis=0), self._table("spare")
+    # traffic taken back leaves its room: a node never lowers a quota
+    load, spare = x + y.sum(axis=0), self._table("spare") + self._table("state", "bought") - y.sum(axis=0)
     return load + spare, spare, load
+
+  def respond(self, node, most, x, y, r):
+    """It never changes the plan it made: at the end, ``solution`` keeps more."""
+    return x[node], r[node], np.minimum(self.offered[node], most)
 
   def accept(self, requests, spare, y, first=None):
     """Each seller takes what all its functions can bear together."""
@@ -120,7 +137,7 @@ class NodeModel:
       if rows.empty:
         continue
       wanted = [[self.names[f], int(d)] for f, d in zip(rows["f"], rows["d"])]
-      quantities = self._ask(j, {"accept": {"bids": wanted}})["accepted"]
+      quantities = self._ask(j, {"accept": {"bids": wanted, **self._left(j)}})["accepted"]
       served.loc[rows.index, "d"] = quantities
       for i, f, quantity in zip(rows["i"], rows["f"], quantities):
         flows[i, j, f] += quantity
@@ -133,20 +150,38 @@ class NodeModel:
     # a seller that raised its concurrency gives more than it announced
     return served, np.maximum(spare, flows.sum(axis=0))
 
-  def settle(self, x, y):
-    # outbid buyers sell less than when their sellers were asked
+  def withdraw(self, y):
+    bought, now = y.sum(axis=0), self._table("state", "bought")
+    for n, left in self.returned.items():
+      now[n] = left
+    if (bought > now).any():
+      raise RuntimeError("the nodes and the algorithm disagree on the traffic bought")
+    self.returned.update((n, bought[n]) for n in np.nonzero((bought < now).any(axis=1))[0].tolist())
+    self.changed.update(self.returned)
+    self._sell(y)
+
+  def _sell(self, y):
     sold = y.sum(axis=1)
     self.changed.update(np.nonzero((sold != self.sold).any(axis=1))[0].tolist())
     self.sold = sold
+
+  def settle(self, x, y):
+    self._sell(y)  # outbid buyers sell less than when their sellers were asked
     self._settle()
     self._check_traffic(y)
-    return x, self._table("state", "concurrency"), self._memory(), -_local_objective(self.data, x, y)
+    return x, self._table("state", "concurrency"), self._memory(), -local_objective(self.data, x, y.sum(axis=1))
 
   def grow(self, requests, r, rho):
+    """The places that nobody uses are closed. A node that is asked again the same in the same state
+    opens them again: they are not new, or the algorithm would never end."""
     self._settle()
-    before = self._table("state", "concurrency")
+    before, again = self._table("state", "concurrency"), []
     with step_time.parallel_phase():
       for j, asked in step_time.timed(requests.groupby("j"), key=lambda item: item[0]):
+        question = j, str(self.answers[j]["state"]), str(asked.to_numpy().tolist())
+        if question in self.asked:
+          again.append(j)
+        self.asked.add(question)
         if "v" in asked:
           offers = [[self.names[f], int(d), v] for f, d, v in zip(asked["f"], asked["d"], asked["v"])]
           self._ask(j, {"grow": {"offers": offers}})
@@ -154,7 +189,9 @@ class NodeModel:
           counts = asked["f"].value_counts()
           self._ask(j, {"grow": {"requests": self._named(counts.get(f, 0) for f in range(len(self.names)))}})
         self.opened.add(j)
-    return self._table("state", "concurrency") - before, self._memory()
+    new = self._table("state", "concurrency") - before
+    new[again] = 0
+    return new, self._memory()
 
   def solution(self, x, y, r, rho):
     """Each node also keeps what it is worth keeping of the traffic nobody bought, and the rest
@@ -200,11 +237,3 @@ def _whole(load: float) -> int:
   if load != int(load):
     raise ValueError(f"loads must be whole numbers of requests: {load}")
   return int(load)
-
-
-def _local_objective(data: dict, x: np.ndarray, y: np.ndarray) -> float:
-  """The objective of ``LSPr_x``, that the auction uses to compare its rounds."""
-  load, sold = _matrix(data, "incoming_load"), y.sum(axis=1)
-  value = (_matrix(data, "alpha") * x + _matrix(data, "delta") * sold
-           - _matrix(data, "gamma") * (load - x - sold))
-  return float((value / np.where(load > 0, load, 1.0)).sum())

@@ -39,3 +39,14 @@ def compute_centralized_objective(
       for n2 in range(Nn):
         tot += beta[n1,n2,f] * sp_y[n1,n2,f] / load
   return tot#(alpha * sp_x).sum() + (beta * sp_y).sum() - (gamma * sp_z).sum()
+
+
+def local_objective(data: dict, x: np.ndarray, omega: np.ndarray, prices=0.0) -> float:
+  """The objective of the local problems (``LSP``), for what each node keeps and offers, if a
+  request offered costs ``prices``: with what it sold, the one of the restricted problems."""
+  values = data[None]
+  load, alpha, delta, gamma = (
+    np.array([[values[name][(n + 1, f + 1)] for f in range(x.shape[1])] for n in range(x.shape[0])], dtype=float)
+    for name in ("incoming_load", "alpha", "delta", "gamma"))
+  value = alpha * x + (delta - prices) * omega - gamma * (load - x - omega)
+  return float((value / np.where(load > 0, load, 1.0)).sum())

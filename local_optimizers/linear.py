@@ -13,17 +13,26 @@ log = run_log.logger(__name__)
 
 class Linear:
   """``problem`` makes the plan of each node, ``grow`` is the rule that adds replicas, ``restricted``
-  the problem of each round: the replicas (``LSPr_x``), or also the traffic a node keeps (``LSPr``)."""
+  the problem of each round: the replicas (``LSPr_x``), or also the traffic a node keeps (``LSPr``).
+  ``respond`` is the rule by which one node decides again (best response, potential games)."""
 
   accept_grows = False
 
-  def __init__(self, problem=LSP, grow=start_additional_replicas, restricted=LSPr_x):
-    self._problem, self._add_replicas, self._restricted = problem(), grow, restricted
+  def __init__(self, problem=LSP, grow=start_additional_replicas, restricted=LSPr_x, respond=None):
+    self._problem, self._add_replicas, self._restricted, self._decide_again = problem(), grow, restricted, respond
     self.name = self._problem.name
 
   def plan(self, ctx, data):
+    self._ctx = ctx
+    return self._plan(deepcopy(data))
+
+  def plan_again(self, prices):
+    return self._plan(self.data, detailed_pi=prices)
+
+  def _plan(self, data, **prices):
+    ctx = self._ctx
     data, x, _, _, omega, r, rho, _, cost, condition, runtime = solve_subproblem(
-      deepcopy(data), ctx.agents, self._problem, ctx.solver_name, ctx.general_options, ctx.parallelism)
+      data, ctx.agents, self._problem, ctx.solver_name, ctx.general_options, ctx.parallelism, **prices)
     self.start(data, x, ctx.agents, ctx.solver_name, ctx.general_options, ctx.parallelism)
     with step_time.untimed():
       log.debug("    sp: DONE  (%s; obj = %s; runtime = %s)", condition["tot"], cost["tot"], runtime["tot"])
@@ -31,7 +40,7 @@ class Linear:
 
   def start(self, data, x, agents, solver_name, options, parallelism):
     """The rounds after a plan, also one made elsewhere: ``x`` is the traffic each node keeps."""
-    self.data = data
+    self.data, self._solver = data, (solver_name, options, parallelism)
     restricted = self._restricted()
     self._keeps = isinstance(restricted, LSPr_x)
     fixed = (x,) if self._keeps else ()
@@ -44,6 +53,12 @@ class Linear:
 
   def capacity(self, x, y, r):
     return compute_residual_capacity(x, y, r, self.data)
+
+  def respond(self, node, most, x, y, r):
+    return self._decide_again(node, most, y, self.data, *self._solver)
+
+  def withdraw(self, y):
+    pass  # the other questions say again what is agreed
 
   def accept(self, requests, spare, y, first=None):
     # replicas of different functions share no CPU here: the capacity announced is the real one

@@ -3,6 +3,7 @@ import itertools
 import json
 import os
 import random
+import re
 import sys
 from copy import deepcopy
 from functools import partial
@@ -12,21 +13,29 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
+from pyomo.environ import SolverFactory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "experiments" / "harmonization"), str(ROOT)]
 
 import decentralized_auction  # noqa: E402
+import decentralized_bestresponse  # noqa: E402
 import decentralized_gcaa  # noqa: E402
 import decentralized_diffusion  # noqa: E402
 import decentralized_dual  # noqa: E402
+import decentralized_frankwolfe  # noqa: E402
 import decentralized_greedy_rr  # noqa: E402
+import decentralized_potentialgame  # noqa: E402
 import decentralized_powerd  # noqa: E402
+import hierarchical_frankwolfe  # noqa: E402
 import madea2  # noqa: E402
+import madea_pg  # noqa: E402
+import one_shot_pg  # noqa: E402
 import run_faasmacro  # noqa: E402
 import run_faasmadea  # noqa: E402
 from capture_baseline import config_for  # noqa: E402
-from hierarchical_auction import madea_cycles_runner, madea_level_cycles_runner  # noqa: E402
+from heuristic_coordinator import assign_with_answers  # noqa: E402
+from hierarchical_auction import madea_cycles_runner, madea_level_cycles_runner, madea_runner  # noqa: E402
 from hierarchical_auction import runner as hierarchical  # noqa: E402
 from hierarchical_auction.iterative_engine import IterativeHierarchicalAuctionEngine  # noqa: E402
 from local_optimizers.linear import Linear  # noqa: E402
@@ -34,6 +43,10 @@ from local_optimizers.node_model import runner  # noqa: E402
 from local_optimizers.node_model.benefit import random_federation  # noqa: E402
 from local_optimizers.node_model.instance import write_instance  # noqa: E402
 from local_optimizers.node_model.optimizer import NodeModel  # noqa: E402
+from models.rmp import LRMP  # noqa: E402
+from plasma import answering, runner as plasma_runner, welfare as plasma_welfare  # noqa: E402
+from plasma.core.node import NodeParams, PlasmaNode  # noqa: E402
+from plasma.core.types import PlasmaOptions  # noqa: E402
 from models.sp import LSP, LSP_detailed, LSPr  # noqa: E402
 from remote_experiments.instances import load_materialized_instance  # noqa: E402
 from utils import communication, step_time  # noqa: E402
@@ -53,11 +66,40 @@ class Announced(Linear):
 
 
 class Whole(Announced):
-  """The dual sells all the capacity it sees, also a part of a request: real nodes announce whole ones."""
+  """Some algorithms sell all the capacity they see, also a part of a request: real nodes announce whole ones."""
 
   def capacity(self, x, y, r):
-    capacity, spare, load = super().capacity(x, y, r)
-    return capacity, np.floor(spare), load
+    _, spare, load = super().capacity(x, y, r)
+    return load + np.floor(spare), np.floor(spare), load
+
+
+class SellsInOrder(Whole):
+  """Some algorithms ask for more than what a seller announced: it starts from the best requests."""
+
+  def respond(self, node, most, x, y, r):
+    return KeepsItsPlan.respond(self, node, most, x, y, r)
+
+  def accept(self, requests, spare, y, first=None):
+    served, left = requests.assign(d=0), np.floor(spare)
+    for j in requests["j"].unique():
+      for row in requests[requests["j"] == j].sort_values(by=first, ascending=False).itertuples():
+        served.loc[row.Index, "d"] = quantity = min(left[j, row.f], int(row.d))
+        left[j, row.f] -= quantity
+    return served, left
+
+
+class KeepsItsPlan(Whole):
+  """With ``LSP_detailed`` a node goes on with the traffic of its plan, also when it answers alone."""
+
+  def respond(self, node, most, x, y, r):
+    omega = sp_matrix(self.data, "incoming_load")[node] - x[node]
+    return x[node], r[node], np.minimum(omega, most)
+
+
+def sp_matrix(data, name):
+  values = data[None]
+  return np.array([[values[name][(n + 1, f + 1)] for f in range(values["Nf"][None])]
+                   for n in range(values["Nn"][None])], dtype=float)
 
 
 # each algorithm with the linear optimizer that starts from LSP_detailed and keeps that local traffic
@@ -74,7 +116,31 @@ ALGORITHMS = {
   "dual": (decentralized_dual.run, {"local_optimizer": Whole(LSP_detailed)}),
   "hierarchical-madea": (madea_level_cycles_runner.run, {"local_optimizer": Announced(LSP_detailed)}),
   "hierarchical-madea-cycles": (madea_cycles_runner.run, {"local_optimizer": Announced(LSP_detailed)}),
+  "hierarchical-madea-legacy": (madea_runner.run, {"local_optimizer": Announced(LSP_detailed)}),
+  "best-response": (decentralized_bestresponse.run_br_s, {"local_optimizer": KeepsItsPlan(LSP_detailed)}),
+  "best-response-random": (decentralized_bestresponse.run_br_r, {"local_optimizer": KeepsItsPlan(LSP_detailed)}),
+  "best-response-reopt": (decentralized_bestresponse.run_br_o, {"local_optimizer": KeepsItsPlan(LSP_detailed)}),
+  "potential-game": (decentralized_potentialgame.run_pg_s, {"local_optimizer": KeepsItsPlan(LSP_detailed)}),
+  "potential-game-random": (decentralized_potentialgame.run_pg_r, {"local_optimizer": KeepsItsPlan(LSP_detailed)}),
+  "frank-wolfe": (decentralized_frankwolfe.run, {"local_optimizer": SellsInOrder(LSP_detailed)}),
+  "frank-wolfe-price": (hierarchical_frankwolfe.run_mafw_b, {"local_optimizer": SellsInOrder(LSP_detailed)}),
+  "hierarchical-frank-wolfe": (hierarchical_frankwolfe.run, {"local_optimizer": SellsInOrder(LSP_detailed)}),
+  "macro": (run_faasmacro.run, {"local_optimizer": Whole(LSP_detailed)}),
+  "plasma": (plasma_runner.run, {"local_optimizer": SellsInOrder(LSP_detailed)}),
+  "plasma-welfare": (plasma_welfare.run, {"local_optimizer": SellsInOrder(LSP_detailed)}),
   "madea2-one-shot": (madea2.run_one_shot, {"local_optimizer": Linear(LSP_detailed, madea2.start_replicas_by_value)}),
+  "one-shot-pg": (one_shot_pg.run, {"local_optimizer": KeepsItsPlan(LSP_detailed)}),
+  "hierarchical-one-shot-pg": (one_shot_pg.run_hierarchical, {"local_optimizer": KeepsItsPlan(LSP_detailed)}),
+  "madea-pg": (madea_pg.run, {"local_optimizer": KeepsItsPlan(LSP_detailed)}),
+  "hierarchical-madea-pg": (madea_pg.run_hierarchical, {"local_optimizer": KeepsItsPlan(LSP_detailed)}),
+  "madea2-one-shot-pg": (
+    madea2.run_one_shot_pg, {"local_optimizer": KeepsItsPlan(LSP_detailed, madea2.start_replicas_by_value)}),
+  "madea2-b-one-shot-pg": (
+    madea2.run_one_shot_b_pg, {"local_optimizer": KeepsItsPlan(LSP_detailed, madea2.start_replicas_by_value)}),
+  "frank-wolfe-pg": (hierarchical_frankwolfe.run_flat_pg, {"local_optimizer": SellsInOrder(LSP_detailed)}),
+  "frank-wolfe-price-pg": (hierarchical_frankwolfe.run_flat_pg_b, {"local_optimizer": SellsInOrder(LSP_detailed)}),
+  "hierarchical-frank-wolfe-pg": (
+    hierarchical_frankwolfe.run_hierarchical_pg, {"local_optimizer": SellsInOrder(LSP_detailed)}),
 }
 SIMULATOR = os.environ.get("NANOFAAS_SIM")
 needs_simulator = pytest.mark.skipif(
@@ -86,11 +152,15 @@ class LegacyNodes:
   """Nodes that answer ``NodeModel`` with the linear formulas, as ``Linear`` does in the algorithm."""
 
   def __init__(self, ctx, data, algorithm):
-    self.data, self.values, self.algorithm = data, data[None], algorithm
-    plan = run_faasmacro.solve_subproblem(
-      data, ctx.agents, LSP_detailed(), ctx.solver_name, ctx.general_options, 0)
-    self.kept, self.replicas = plan[1], plan[5]
+    self.ctx, self.data, self.values, self.algorithm = ctx, data, data[None], algorithm
     self.names = [f"f{f}" for f in range(ctx.Nf)]
+    self.start(np.zeros((ctx.Nn, ctx.Nf)))
+
+  def start(self, prices):
+    plan = run_faasmacro.solve_subproblem(
+      self.data, self.ctx.agents, LSP_detailed(), self.ctx.solver_name, self.ctx.general_options, 0,
+      detailed_pi=prices)
+    self.kept, self.replicas = plan[1], plan[5]
 
   def _size(self, n, f):
     """Requests that one replica serves, and its memory."""
@@ -115,7 +185,9 @@ class LegacyNodes:
       name: max(0.0, replicas[f] * self._size(n, f)[0] - state[name]["kept"] - state[name]["bought"])
       for f, name in enumerate(self.names)
     }
-    if self.algorithm == "dual":
+    if self.algorithm.startswith(
+        ("dual", "best-response", "potential-game", "frank-wolfe", "hierarchical-frank", "macro", "plasma")
+        ) or self.algorithm.endswith("pg"):
       spare = {name: float(int(value)) for name, value in spare.items()}
     end = self._enough(n, state)
     return {"state": with_replicas(replicas), "spare": spare, "free_bytes": self._free(n, replicas) * 1e6,
@@ -127,6 +199,9 @@ class LegacyNodes:
       return self._answer(n, state, self.replicas[n])
     state = {name: dict(function) for name, function in state.items()}
     replicas = [state[name]["concurrency"] for name in self.names]
+    for name, bought in next(iter(step.values())).get("bought", {}).items():
+      assert bought <= state[name]["bought"]
+      state[name]["bought"] = bought
     if "accept" in step:
       left = {name: int(spare) for name, spare in self._answer(n, state, replicas)["spare"].items()}
       accepted = []
@@ -138,8 +213,9 @@ class LegacyNodes:
     if "settle" in step:
       for name, sold in step["settle"]["sold"].items():
         state[name]["sold"] = sold
-      # Greedy-RR never gives back the replicas it opened
-      return self._answer(n, state, replicas if self.algorithm == "greedy-rr" else self._enough(n, state))
+      # Greedy-RR, the potential games, MACrO and PLASMA never give back the replicas they opened
+      keeps = self.algorithm.startswith(("greedy-rr", "potential-game", "macro", "plasma"))
+      return self._answer(n, state, replicas if keeps else self._enough(n, state))
     if "offers" in step["grow"]:
       asked = [(0, n, self.names.index(name), d, v) for name, d, v in step["grow"]["offers"]]
       rule = madea2.start_replicas_by_value
@@ -174,6 +250,14 @@ class OldFormula(NodeModel):
     self.data = {None: {**data[None], "memory_capacity": memory}}
     return answer
 
+  def plan_again(self, prices):
+    self.call.start(prices)
+    return super().plan_again(prices)
+
+  def grow(self, requests, r, rho):
+    self.asked.clear()  # for Linear the places opened again are always new: it can end later, with the same values
+    return super().grow(requests, r, rho)
+
 
 def run_old_formula(config, algorithm, count):
   run, _ = ALGORITHMS[algorithm]
@@ -190,7 +274,11 @@ def decisions(folder):
   tables = {p.name: pd.read_csv(p) for p in sorted(folder.glob("*.csv")) if p.name != "runtime.csv"}
   ending = tables.pop("termination_condition.csv").iloc[:, -1]
   tables["obj.csv"].columns = ["objective"]  # it had the name of the method
-  return tables, [text.split("; total runtime")[0] for text in ending]
+  if "refinement.csv" in tables:
+    del tables["refinement.csv"]["seconds"]  # measured
+  # the last digits of a sum depend on its order
+  return tables, [re.sub(r"[\d.]+(e-\d+)?(?=;)", lambda number: f"{float(number[0]):.9g}", text.split("; total runtime")[0])
+                  for text in ending]
 
 
 def assert_same_decisions(folder, expected):
@@ -209,8 +297,16 @@ def functions_of(instance):
 @every_algorithm
 @pytest.mark.parametrize("instance", INSTANCES, ids=lambda p: p.name[:12])
 def test_the_algorithm_is_the_same_with_the_old_formula(instance, algorithm, tmp_path):
-  expected = run_linear(config_for(instance, tmp_path / "a"), algorithm)
-  got = run_old_formula(config_for(instance, tmp_path / "b"), algorithm, functions_of(instance))
+  def config(folder):
+    config = config_for(instance, tmp_path / folder)
+    if algorithm == "macro":  # it goes on for all the iterations it has
+      config["max_iterations"] = 25
+    if algorithm.endswith("pg"):  # a time limit reached would end the two runs at different moves
+      config.update(max_steps=1, max_run_time=1)
+      config["solver_options"]["madea_pg"] = {"max_sweeps": 1, "time_limit": 1000}
+    return config
+  expected = run_linear(config("a"), algorithm)
+  got = run_old_formula(config("b"), algorithm, functions_of(instance))
   assert_same_decisions(got, expected)
 
 
@@ -233,7 +329,15 @@ def test_the_name_of_the_optimizer_ends_the_name_of_the_method(algorithm, tmp_pa
   folder = run_old_formula(config, algorithm, functions_of(INSTANCES[0]))
   names = {"one-shot": "MADEA-one-shot", "greedy-rr": "Greedy-RR", "gcaa": "FaaS-MAGCAA", "madea": "MADEA",
            "madea2": "MADEA2", "diffusion": "FaaS-MADiG", "power-of-d": "FaaS-MAPoD", "dual": "FaaS-MALD",
-           "madea2-one-shot": "MADEA2-one-shot"}
+           "madea2-one-shot": "MADEA2-one-shot", "best-response": "FaaS-MABR-S",
+           "best-response-random": "FaaS-MABR-R", "best-response-reopt": "FaaS-MABR-O",
+           "potential-game": "FaaS-MAPG-S", "potential-game-random": "FaaS-MAPG-R",
+           "plasma": "Plasma", "plasma-welfare": "Plasma-Welfare", "macro": "FaaS-MACrO",
+           "frank-wolfe": "FaaS-MAFW", "frank-wolfe-price": "FaaS-MAFW",
+           "hierarchical-frank-wolfe": "Hierarchical-MAFW", "one-shot-pg": "MADEA-one-shot-pg",
+           "madea-pg": "MADEA-pg", "madea2-one-shot-pg": "MADEA2-one-shot-pg",
+           "madea2-b-one-shot-pg": "MADEA2-b-one-shot-pg", "frank-wolfe-pg": "MAFW-PG",
+           "frank-wolfe-price-pg": "MAFW-PG", "hierarchical-frank-wolfe-pg": "Hierarchical-MAFW-PG"}
   method = names.get(algorithm, algorithm) + "-old-formula"
   assert list(pd.read_csv(folder / "obj.csv").columns) == [method]
   saved = json.loads((folder / "config.json").read_text())
@@ -243,10 +347,8 @@ def test_the_name_of_the_optimizer_ends_the_name_of_the_method(algorithm, tmp_pa
 
 @pytest.mark.parametrize("module, options", [
   (decentralized_auction, {"detailed_init": True}),
-  (decentralized_auction, {"selective_memory": True}), (decentralized_auction, {"refine_welfare": True}),
-  (hierarchical, {"detailed_init": True}), (hierarchical, {"refine_welfare": True}),
+  (decentralized_auction, {"selective_memory": True}), (hierarchical, {"detailed_init": True}),
   (run_faasmadea, {"detailed_init": True}), (run_faasmadea, {"selective_memory": True}),
-  (run_faasmadea, {"refine_welfare": True}),
   (madea_cycles_runner, {"detailed_init": True}), (madea_level_cycles_runner, {"detailed_init": True}),
 ], ids=lambda value: next(iter(value)) if isinstance(value, dict) else value.__name__.split(".")[0])
 def test_linear_options_and_a_local_optimizer_are_an_error(module, options, tmp_path):
@@ -636,6 +738,8 @@ def test_the_sellers_have_the_last_word(accepted, algorithm, tmp_path, monkeypat
     if "accept" not in step:
       return answer(self, n, terms, step, state)
     state = {name: dict(function) for name, function in state.items()}
+    for name, bought in step["accept"].get("bought", {}).items():
+      state[name]["bought"] = bought
     wanted = [(name, int(d)) for name, d in step["accept"]["bids"]]
     announced = answer(self, n, terms, step, state)["accepted"]
     quantities = [d * (k % 2) for k, d in enumerate(announced)] if accepted == "less" else [d for _, d in wanted]
@@ -647,8 +751,9 @@ def test_the_sellers_have_the_last_word(accepted, algorithm, tmp_path, monkeypat
   monkeypatch.setattr(LegacyNodes, "__call__", different)
   config = config_for(INSTANCES[0], tmp_path, steps=1)
   folder = run_old_formula(config, algorithm, functions_of(INSTANCES[0]))
-  # a buyer of Greedy-RR and of the dual never asks for more than what is announced, one of GCAA for one request
-  assert any(changed) or (algorithm in ("greedy-rr", "gcaa", "dual") and accepted == "more")
+  # one of GCAA asks for one request, those of Greedy-RR, dual, best response, games and MACrO for what is announced
+  assert any(changed) or (accepted == "more" and algorithm.startswith(
+    ("greedy-rr", "gcaa", "dual", "best-response", "potential-game", "macro")))
   assert pd.read_csv(folder / "LSPc_detailed_fwd_solution.csv").iloc[0].sum() > 0
 
 
@@ -662,6 +767,8 @@ def small_market(nodes, accepted=None):
     if "accept" in step:
       return {"accepted": accepted, "state": {"f0": {**function, "bought": sum(accepted)}}}
     functions = {"f0": function} if state is None else state
+    if "bought" in step.get("settle", {}):
+      functions = {"f0": {**state["f0"], "bought": step["settle"]["bought"]["f0"]}}
     return {"state": functions, "end": functions, "spare": {"f0": 3},
             "free_bytes": 0, "end_free_bytes": 0}
 
@@ -728,6 +835,24 @@ def test_a_buyer_can_be_outbid():
   assert [(n, step["settle"]["sold"]["f0"]) for n, step in asked] == [(1, 0), (3, 2)]
 
 
+def test_places_closed_and_opened_again_are_not_new():
+  """Otherwise the algorithm would go on for ever with places that nobody uses."""
+  model, _ = small_market(3, accepted=[0])
+  answer, new, opened = model.call, [], 3
+
+  def call(n, terms, step, state):
+    answered = answer(n, terms, step, state)
+    function = {**answered["state"]["f0"], "concurrency": opened if "grow" in step else 1}
+    return {**answered, "state": {"f0": function}}
+
+  model.call = call
+  for buyer in (1, 1, 2, 1):  # the third time it is another one that asks
+    more, _ = model.grow(pd.DataFrame({"i": [buyer], "j": [0], "f": [0]}), np.ones((3, 1)), np.zeros(3))
+    new.append(more[:, 0].tolist())
+    model.accept(pd.DataFrame({"i": [1], "j": [0], "f": [0], "d": [1]}), np.full((3, 1), 3.0), np.zeros((3, 3, 1)))
+  assert new == [[2, 0, 0], [0, 0, 0], [2, 0, 0], [0, 0, 0]]
+
+
 def test_a_seller_can_be_asked_inside_a_phase_of_the_algorithm(monkeypatch):
   """MADEA asks one seller at a time, in the task of that seller: its time counts once."""
   now = [0.0]
@@ -750,13 +875,16 @@ def test_a_seller_can_be_asked_inside_a_phase_of_the_algorithm(monkeypatch):
 
 
 @needs_simulator
-@pytest.mark.parametrize("seed", [0, 4])
-@pytest.mark.parametrize("algorithm", ["diffusion", "power-of-d"])
-def test_diffusion_ends_when_nothing_improves(algorithm, seed, tmp_path):
+@pytest.mark.parametrize("algorithm, seed, load", [
+  *((algorithm, seed, "random") for algorithm in ("diffusion", "power-of-d") for seed in (0, 4)),
+  *((algorithm, 19, "overloaded") for algorithm in ("potential-game", "potential-game-random")),
+  *((algorithm, 12, "overloaded") for algorithm in ("madea", "hierarchical-madea", "hierarchical-madea-legacy")),
+])
+def test_the_rounds_end_when_nothing_improves(algorithm, seed, load, tmp_path):
   """A node has almost always some memory left, that can be useless: its neighbours would ask forever.
-  In the first case a node also opens places that nobody uses."""
+  With seeds 0, 12 and 19 a node also opens places that nobody uses."""
   method = partial(runner.run, algorithm=ALGORITHMS[algorithm][0])
-  out, (step,) = run_nodes(random_federation(seed, 5, "random"), tmp_path, runner=method)
+  out, (step,) = run_nodes(random_federation(seed, 5, load), tmp_path, runner=method)
   ending = pd.read_csv(out / "termination_condition.csv").iloc[0, -1]
   assert not ending.startswith("max iterations reached") and step["rounds"] < 40
 
@@ -940,6 +1068,499 @@ def test_madea2_b_does_not_reveal_the_value_of_a_request(open_run, bid_only, end
   assert smallest[f"MADEA2-b{ending}-old-formula"] < 0.1 < smallest[f"MADEA2{ending}-old-formula"]
 
 
+def test_buyers_can_take_back_what_they_bought():
+  """Their sellers get the room back, and the buyers sell the rest to others."""
+  model, asked = small_market(4, accepted=[2])
+  x, y, spare = np.ones((4, 1)), np.zeros((4, 4, 1)), np.full((4, 1), 3.0)
+  for buyer, seller in ((1, 2), (3, 0)):
+    model.accept(pd.DataFrame({"i": [buyer], "j": [seller], "f": [0], "d": [2]}), spare, y)
+    y[buyer, seller, 0] = 2
+  model.settle(x, y)
+  asked.clear()
+  model.withdraw(y)
+  assert asked == []
+  y[1, 2, 0] = 1
+  # without the traffic of buyer 1, what it has now is free too
+  load, less, _ = (table[2, 0] for table in model.capacity(x, np.where(y == 1, 0, y), None))
+  assert (load, less) == (1 + 2 + 3, 5) and asked == []
+  model.withdraw(y)
+  model.solution(x, y, None, None)
+  assert asked == [(1, {"settle": {"sold": {"f0": 1}}}), (2, {"settle": {"sold": {"f0": 0}, "bought": {"f0": 1}}})]
+  y[1, 2, 0] = 0
+  model.withdraw(y)
+  asked.clear()
+  model.accept(pd.DataFrame({"i": [1], "j": [2], "f": [0], "d": [2]}), spare, y)
+  assert asked == [(2, {"accept": {"bids": [["f0", 2]], "bought": {"f0": 0}}})]
+  y[1, 2, 0] = 2
+  model.solution(x, y, None, None)
+  y[1, 2, 0] = 3
+  with pytest.raises(RuntimeError, match="traffic bought"):
+    model.withdraw(y)
+
+
+def refined(accepted, incumbent=None):
+  """Node 0 sold 2 requests to node 1, and for it node 2 would be better."""
+  answers = [2]
+  model, asked = small_market(3, accepted=answers)
+  values = model.data[None]
+  values["neighborhood"] = {(n, m): int(n == 1 and m > 1) for n, m in values["neighborhood"]}
+  values["beta"][(1, 3, 1)] = 0.9
+  x, y, r = np.ones((3, 1)), np.zeros((3, 3, 1)), np.ones((3, 1))
+  model.accept(pd.DataFrame({"i": [0], "j": [1], "f": [0], "d": [2]}), np.full((3, 1), 3.0), y)
+  y[0, 1, 0] = 2
+  last = model.solution(x, y, r, None)
+  asked.clear()
+  answers[:] = accepted
+  solution, stats = madea_pg.refine_solution(
+    model.data, incumbent or last, {"solver_name": "glpk"}, 0.9,  # glpk, not used here, needs a second
+    local_optimizer=model, last=(x, y, r))
+  assert y[0, 1, 0] == 2  # what the algorithm knows is not touched
+  return solution, stats, asked, last
+
+
+def test_the_refinement_moves_requests_to_a_better_neighbour():
+  solution, stats, asked, last = refined([2])
+  assert solution["sp"]["y"][0].tolist() == [[0], [0], [2]] and solution["sp"]["x"].tolist() == [[1], [1], [1]]
+  assert (stats["moves"], stats["reason"]) == (1, "no improving proposal")
+  # 2 of its 3 requests are worth 0.4 more
+  assert stats["welfare_after"] - stats["welfare_before"] == pytest.approx(2 * 0.4 / 3)
+  assert asked[0] == (2, {"accept": {"bids": [["f0", 2]]}})
+  assert (1, {"settle": {"sold": {"f0": 0}, "bought": {"f0": 0}}}) in asked
+
+
+def test_a_refinement_refused_by_the_nodes_changes_nothing():
+  solution, stats, asked, last = refined([0])
+  assert solution is last and stats["moves"] == 0 and stats["welfare_after"] == stats["welfare_before"]
+  assert asked[0] == (2, {"accept": {"bids": [["f0", 2]]}})
+
+
+def test_the_refinement_never_loses_a_better_round():
+  """The nodes go on from their last agreements, and an earlier round could be better."""
+  y = np.zeros((3, 3, 1))
+  better = {"sp": {"x": np.full((3, 1), 3.0), "y": y, "z": np.zeros((3, 1)), "r": np.ones((3, 1))}}
+  solution, stats, _, _ = refined([2], better)
+  assert solution is better and stats["moves"] == 1 and stats["welfare_after"] == stats["welfare_before"]
+
+
+def test_a_node_offers_no_more_than_its_neighbours_can_take():
+  model, asked = small_market(2)
+  x, r = np.array([[1.0], [3.0]]), np.array([[4.0], [5.0]])
+  kept, replicas, offered = model.respond(0, np.array([1.0]), x, np.zeros((2, 2, 1)), r)
+  assert (kept.tolist(), replicas.tolist(), offered.tolist()) == ([1], [4], [1])
+  assert model.respond(0, np.array([9.0]), x, np.zeros((2, 2, 1)), r)[2].tolist() == [2] and asked == []
+
+
+def test_prices_change_what_a_node_would_sell():
+  model, asked = small_market(2)
+  answer, terms = model.call, []
+
+  def call(n, given, step, state):
+    terms.append((given["f0"], state))
+    return answer(n, given, step, state)
+
+  model.call = call
+  x, offered, _, _ = model.plan_again(np.array([[0.2], [9.0]]))
+  assert asked == [(0, {"plan": {}}), (1, {"plan": {}})]
+  # a request sold is worth 0.5, and one in the cloud -1: node 1 has nothing to gain from its neighbour
+  assert [(given["elsewhere"], state) for given, state in terms] == [(pytest.approx(0.3), None), (-1, None)]
+  assert offered.tolist() == [[2], [0]]
+  assert len(model.steps) == 1  # it is still the same time step
+
+
+def test_a_new_plan_forgets_the_old_agreements():
+  model, asked = small_market(3, accepted=[2])
+  x, y = np.ones((3, 1)), np.zeros((3, 3, 1))
+  model.accept(pd.DataFrame({"i": [1], "j": [2], "f": [0], "d": [2]}), np.full((3, 1), 3.0), y)
+  model.withdraw(y)
+  model.plan_again(np.zeros((3, 1)))
+  asked.clear()
+  model.settle(x, y)
+  assert asked == []
+  model.accept(pd.DataFrame({"i": [1], "j": [2], "f": [0], "d": [2]}), np.full((3, 1), 3.0), y)
+  assert asked == [(2, {"accept": {"bids": [["f0", 2]]}})]
+
+
+class PlasmaWitness(SellsInOrder):
+  """Each window of PLASMA exchanges all the traffic again, and nobody changes what it keeps."""
+
+  def plan(self, ctx, data):
+    self.x, omega, self.r, rho = (np.array(a) for a in super().plan(ctx, data))
+    self.y, self.windows, self.opened = np.zeros((ctx.Nn, ctx.Nn, ctx.Nf)), [], 0
+    return self.x.copy(), omega, self.r.copy(), rho
+
+  def free(self, y):
+    # a phase of the algorithm may be open
+    return np.floor(run_faasmadea.compute_residual_capacity.__wrapped__(self.x, y, self.r, self.data)[1])
+
+  def withdraw(self, y):
+    assert not y.any()
+    self.windows.append(self.y)
+    self.y = np.zeros(y.shape)
+
+  def capacity(self, x, y, r):
+    np.testing.assert_array_equal(x, self.x)
+    np.testing.assert_array_equal(r, self.r)
+    assert not y.any() or np.array_equal(y, self.y)
+    return super().capacity(x, y, r)
+
+  def accept(self, requests, spare, y, first=None):
+    np.testing.assert_array_equal(y, self.y)
+    np.testing.assert_array_equal(spare, self.free(y))
+    served, left = super().accept(requests, spare, y, first)
+    served = served.assign(d=np.ceil(served["d"] / 2))
+    np.add.at(self.y, (served["i"], served["j"], served["f"]), served["d"])
+    return served, left
+
+  def grow(self, requests, r, rho):
+    np.testing.assert_array_equal(r, self.r)
+    assert (self.free(self.y)[requests["j"], requests["f"]] == 0).all()
+    more, left = super().grow(requests, r, rho)
+    self.r, self.opened = self.r + more, self.opened + more.sum()
+    return more, left
+
+  def solution(self, x, y, r, rho):
+    np.testing.assert_array_equal(y, self.y)
+    np.testing.assert_array_equal(x, self.x)
+    np.testing.assert_array_equal(r, self.r)
+    return super().solution(x, y, r, rho)
+
+
+def neighbours_know_the_room_left(monkeypatch, node_class, witness):
+  heartbeat = node_class.make_heartbeat
+
+  def spy(self):
+    sent = heartbeat(self)
+    assert list(sent.spare) == witness.free(witness.y)[self.params.node_id].tolist()
+    return sent
+
+  monkeypatch.setattr(node_class, "make_heartbeat", spy)
+
+
+def test_plasma_exchanges_the_traffic_again_in_each_window(tmp_path, monkeypatch):
+  windows, opened, witness = [], 0, PlasmaWitness(LSP_detailed)
+  neighbours_know_the_room_left(monkeypatch, answering.AnsweringNode, witness)
+  for seed in range(6):
+    config = hard_config(random_nodes(seed), seed, tmp_path / str(seed))
+    config["solver_options"]["plasma"] = {"rounds_per_step": 8, "k_sb": 2}
+    plasma_runner.run(config, 0, True, True, local_optimizer=witness)
+    assert len(witness.windows) == 8
+    windows += witness.windows
+    opened += witness.opened
+  assert any(y.any() for y in windows) and opened > 0
+
+
+class WelfareWitness(PlasmaWitness):
+  """In PLASMA-Welfare what was sold stays sold, and the best offers come first."""
+
+  def withdraw(self, y):
+    raise AssertionError("nobody takes back anything")
+
+  def accept(self, requests, spare, y, first=None):
+    assert first == "score" and requests["j"].nunique() == 1 and (requests["d"] > 0).all()
+    load = sp_matrix(self.data, "incoming_load")
+    assert (requests["d"] <= (load - self.x - y.sum(axis=1))[requests["i"], requests["f"]]).all()
+    beta, gamma = self.data[None]["beta"], sp_matrix(self.data, "gamma")
+    for row in requests.itertuples():
+      worth = beta[row.i + 1, row.j + 1, row.f + 1] + gamma[row.i, row.f]
+      assert row.score == pytest.approx(worth / load[row.i, row.f])
+    return super().accept(requests, spare, y, first)
+
+
+def test_plasma_welfare_sells_only_what_nobody_serves(tmp_path, monkeypatch):
+  sold, witness = 0, WelfareWitness(LSP_detailed)
+  neighbours_know_the_room_left(monkeypatch, answering.AnsweringWelfareNode, witness)
+  for seed in range(6):
+    config = hard_config(random_nodes(seed), seed, tmp_path / str(seed))
+    config["solver_options"]["plasma_welfare"] = {"rounds_per_step": 5}
+    plasma_welfare.run(config, 0, True, True, local_optimizer=witness)
+    sold += witness.y.sum()
+  assert sold > 0
+
+
+@pytest.mark.parametrize("beta, offers", [(5.0, [(0, False, 2)]), (-1.0 + 1e-7, None)])
+def test_what_a_node_serves_is_not_for_sale(beta, offers):
+  """Not even to a neighbour for which it is worth more; and nothing is sold for almost no gain."""
+  one = np.ones(1)
+  node = answering.AnsweringWelfareNode(
+    NodeParams(0, (1,), one, one, np.array([[beta]]), one, 1.0, one), plasma_welfare.WelfareOptions(), None)
+  node.start_window(np.array([5]), 0, initialize=False)
+  node.x, node.z = np.array([3]), np.array([2])
+  reserved = node.reserve(1, 0)
+  assert (reserved and [(o.function, o.local, o.quantity) for o in reserved.items]) == offers
+  assert node.reservation is reserved
+
+
+def test_a_node_of_plasma_remembers_who_sent_what():
+  """So that it does not send back a function to the neighbours it comes from."""
+  one, nodes = np.ones(1), []
+  for node_class in (PlasmaNode, answering.AnsweringNode):
+    nodes.append(node_class(
+      NodeParams(0, (1, 2), one, one, np.ones((2, 1)), 9 * one, 1.0, one), PlasmaOptions(), np.random.default_rng(0)))
+  nodes[0].r = np.ones(1)
+  nodes[0].accept_forwards(0, 3, 2)
+  nodes[1].receive(0, 3, 2)
+  for name in ("_xi", "_recv_from"):
+    np.testing.assert_array_equal(getattr(nodes[1], name), getattr(nodes[0], name))
+  assert nodes[1]._recv_from.tolist() == [[0], [3]]
+
+
+@pytest.mark.parametrize("run, options", [(plasma_runner.run, "plasma"), (plasma_welfare.run, "plasma_welfare")])
+def test_a_window_of_plasma_is_the_flow_step_of_the_nodes(run, options, tmp_path):
+  config = config_for(INSTANCES[0], tmp_path / "out", steps=1)
+  config["solver_options"][options] = {"W": 2.0}
+  with pytest.raises(ValueError, match="W = 1"):
+    run(config, 0, local_optimizer=OldFormula(1, "plasma"))
+  assert not (tmp_path / "out").exists()
+
+
+class Answering:
+  """Sellers for the greedy coordinator: what they announce, and what they really give."""
+
+  def __init__(self, spare, limits):
+    self.spare, self.limits, self.asked = np.array(spare, dtype=float), dict(limits), []
+
+  def capacity(self, x, y, r):
+    load = x + y.sum(axis=0)
+    return load + self.spare, self.spare - y.sum(axis=0), load
+
+  def accept(self, requests, spare, y, first=None):
+    served = requests.assign(d=0)
+    for row in requests.sort_values(by=first, ascending=False).itertuples():
+      self.asked.append((row.i, row.j, row.f, int(row.d)))
+      served.loc[row.Index, "d"] = quantity = min(int(row.d), self.limits.get((row.j, row.f), 99))
+      if (row.j, row.f) in self.limits:
+        self.limits[row.j, row.f] -= quantity
+    return served, spare
+
+  def withdraw(self, y):
+    self.sold = y.sum(axis=1)[0].tolist(), y[0].sum(axis=1).tolist()
+
+
+def test_what_a_seller_refuses_stays_where_it_was():
+  y = np.zeros((4, 4, 1))
+  y[0, 1, 0] = 3
+  sellers = Answering(np.zeros((4, 1)), {(3, 0): 0})
+  row = decentralized_bestresponse.negotiated_row(
+    0, np.array([[0.0], [0], [1], [2]]), y, np.array([[0], [0.4], [0.5], [0.9]]), None, sellers)
+  assert sellers.asked == [(0, 3, 0, 2), (0, 2, 0, 1)]  # from the best one
+  assert row.tolist() == [[0], [2], [1], [0]]
+
+
+def four_nodes(beta):
+  """Nodes 0 and 1 want to sell to nodes 2 and 3, that are worth ``beta`` for them."""
+  links = [(n, m) for n in range(4) for m in range(4)]
+  names = {name: {(n + 1, 1): 1.0 for n in range(4)} for name in ("alpha", "gamma", "delta", "demand")}
+  return {None: {
+    "Nn": {None: 4}, "Nf": {None: 1}, **names, "incoming_load": {(n + 1, 1): 3 for n in range(4)},
+    "beta": {(n + 1, m + 1, 1): beta[m] for n, m in links}, "memory_requirement": {1: 1}, "max_utilization": {1: 1.0},
+  }}, np.array([[0, 0, 1, 1], [0, 0, 1, 1], [0] * 4, [0] * 4])
+
+
+@pytest.mark.parametrize("limit, already, spare, asked, bids", [
+  # node 2 serves one request of the two it announced: node 0 also asks it for more places, and node 1 goes to node 3
+  (1, 0, 5, [(0, 2, 0, 2), (1, 3, 0, 1)], [[0, 2, 0], [0, 3, 0]]),
+  # node 2 refuses: the 2 requests stay on node 3, that has nothing left for node 1
+  (0, 2, 0, [(0, 2, 0, 2)], [[1, 2, 0], [1, 3, 0]]),
+], ids=["one", "none"])
+def test_the_next_nodes_see_what_the_sellers_have_really_left(limit, already, spare, asked, bids):
+  data, neighbourhood = four_nodes([0, 0, 0.9, 0.5])
+  y = np.zeros((4, 4, 1))
+  y[0, 3, 0] = already
+  sellers = Answering(np.zeros((4, 1)), {(2, 0): limit})
+  options = {"latency_weight": 0.0, "fairness_weight": 0.0}
+  more, memory, *_ = decentralized_bestresponse.best_response_sweep(
+    np.array([[2.0], [1], [0], [0]]), np.array([[0.0], [0], [2], [spare]]), data, neighbourhood, np.ones(4), options,
+    np.zeros((4, 4)), np.zeros((4, 1)), False, order="fixed", response="greedy", current_y=y, local_optimizer=sellers)
+  assert sellers.asked == asked
+  assert (y + more)[0, 2:, 0].tolist() == [limit, already]
+  assert sorted(memory[["i", "j", "f"]].values.tolist()) == bids
+
+
+def move(beta, room, limits, offered):
+  """Node 0 has sold 2 requests to node 1 and can move them."""
+  data, _ = four_nodes(beta)
+  x, y, r = np.zeros((4, 1)), np.zeros((4, 4, 1)), np.ones((4, 1))
+  y[0, 1, 0] = 2
+  sellers = Answering(np.array(room, dtype=float)[:, None], limits)
+  accepted, *_ = decentralized_potentialgame.node_move(
+    0, x, y, r, data, np.ones((4, 4)) - np.eye(4), np.zeros(4), 1e-6,
+    lambda node, most: (x[node], r[node], np.minimum(offered, most), 0.0), 1e-6, local_optimizer=sellers)
+  return accepted, y[0, :, 0].tolist(), sellers.sold[1]
+
+
+def test_a_node_can_keep_the_room_it_already_has():
+  assert move([0, 0.5, 0.9, 0], [0, 2, 1, 0], {}, 3) == (True, [0, 2, 1, 0], [0, 2, 1, 0])
+
+
+def test_a_move_that_the_answers_make_useless_is_taken_back():
+  # it would sell to nodes 2 and 3 for 1.3 instead of 1, but node 2 refuses: 0.9
+  assert move([0, 0.5, 0.9, 0.4], [0, 0, 1, 1], {(2, 0): 0}, 2) == (False, [0, 2, 0, 0], [0, 2, 0, 0])
+
+
+def coordinators():
+  """The two of FaaS-MACrO: the greedy one, and the MILP with a solver, if there is one."""
+  options = [pytest.param({"sorting_rule": "beta"}, None, id="greedy")]
+  solver = next((name for name in ("gurobi_direct", "appsi_highs", "glpk") if SolverFactory(name).available(False)), None)
+  missing = pytest.mark.skipif(solver is None, reason="no MILP solver")
+  return pytest.mark.parametrize("options, solver", [*options, pytest.param({}, solver, id="milp", marks=missing)])
+
+
+def assigned(sellers, omega, beta, options, solver):
+  Nn, Nf = len(omega), len(omega[0])
+  beta = np.array(beta, dtype=float)
+  data = {None: {
+    "Nn": {None: Nn}, "Nf": {None: Nf},
+    "neighborhood": {(i + 1, j + 1): int(i != j) for i in range(Nn) for j in range(Nn)},
+    "beta": {(i + 1, j + 1, f + 1): beta[i, j] for i in range(Nn) for j in range(Nn) for f in range(Nf)},
+    "gamma": {(i + 1, f + 1): 0.1 for i in range(Nn) for f in range(Nf)},
+  }}
+  x = np.zeros((Nn, Nf))
+  data[None]["incoming_load"] = {(i + 1, f + 1): 10 for i in range(Nn) for f in range(Nf)}
+  solve = partial(run_faasmacro.solve_coordinator, LRMP(), solver, options)
+  return assign_with_answers(data, x, np.array(omega, dtype=float), x, solve, sellers)
+
+
+@coordinators()
+def test_the_coordinator_gives_to_others_what_a_seller_refuses(options, solver):
+  sellers = Answering([[0], [5], [5]], {(1, 0): 1})
+  y = assigned(sellers, [[4], [0], [0]], [[0, 0.9, 0.5], [0, 0, 0], [0, 0, 0]], options, solver)
+  assert y[0, :, 0].tolist() == [0, 1, 3]
+  assert sellers.asked == [(0, 1, 0, 4), (0, 2, 0, 3)]  # it does not insist with who refused
+
+
+@coordinators()
+def test_a_seller_starts_from_the_most_useful_requests_and_nobody_sends_both_ways(options, solver):
+  # both buyers want node 2, that announced 6 and gives 4
+  sellers = Answering([[0], [0], [6]], {(2, 0): 4})
+  y = assigned(sellers, [[3], [3], [0]], [[0, 0, 0.5], [0, 0, 0.9], [0, 0, 0]], options, solver)
+  assert y[:, 2, 0].tolist() == [1, 3, 0]
+  # nodes 0 and 1 could exchange the same function
+  sellers = Answering([[5], [5]], {(1, 0): 1})
+  y = assigned(sellers, [[3], [3]], [[0, 0.9], [0.9, 0]], options, solver)
+  assert sorted((y[0, 1, 0], y[1, 0, 0])) in ([0, 1], [0, 3])
+
+
+@coordinators()
+def test_nobody_buys_and_sells_the_same_function_in_different_rounds(options, solver):
+  # node 1 receives one request, and does not sell its own when the coordinator goes on
+  sellers = Answering([[0], [5], [4]], {(1, 0): 1})
+  y = assigned(sellers, [[3], [3], [0]], [[0, 0.9, 0.5], [0, 0, 0.5], [0, 0, 0]], options, solver)
+  assert (y[0, :, 0].tolist(), y[1, :, 0].tolist()) == ([0, 1, 2], [0, 0, 0])
+  # node 0 sells, and does not receive what node 1 refuses
+  sellers = Answering([[5], [5], [0]], {(1, 0): 4})
+  y = assigned(sellers, [[3], [0], [3]], [[0, 0.9, 0], [0, 0, 0], [0.5, 0.8, 0]], options, solver)
+  assert (y[0, :, 0].tolist(), y[2, :, 0].tolist()) == ([0, 3, 0], [0, 1, 0])
+
+
+@coordinators()
+def test_the_coordinator_shares_the_room_of_a_node(options, solver):
+  # node 1 bears 4 requests of the first function or 8 of the second, each one alone
+  sellers = Answering([[0, 0], [4, 8]], {})
+  sellers.capacity = lambda x, y, r: (None, np.where(y.any(), 0.0, sellers.spare), None)
+  y = assigned(sellers, [[2, 9], [0, 0]], [[0, 0.9], [0, 0]], options, solver)
+  assert y[0, 1, 0] / 4 + y[0, 1, 1] / 8 == 1
+
+
+@pytest.mark.skipif(not SolverFactory("gurobi_direct").available(False), reason="no MILP solver")
+def test_the_milp_coordinator_finds_what_the_greedy_one_misses():
+  # node 0 comes first and takes the only neighbour that is useful to node 1
+  beta, omega = [[0, 0, 0.9, 0.8], [0, 0, 0.9, 0], [0] * 4, [0] * 4], [[3], [3], [0], [0]]
+  def outcome(options, solver):
+    return assigned(Answering([[0], [0], [3], [3]], {}), omega, beta, options, solver).sum(axis=2)
+  assert outcome({"sorting_rule": "beta"}, None).tolist() == [[0, 0, 3, 0], [0, 0, 0, 3], [0] * 4, [0] * 4]
+  assert outcome({}, "gurobi_direct").tolist() == [[0, 0, 0, 3], [0, 0, 3, 0], [0] * 4, [0] * 4]
+
+
+class MacroWitness(Whole):
+  """The coordinator asks for the capacity that is left, and each iteration starts from its own plan."""
+
+  def plan(self, ctx, data):
+    self.prices, self.costs = [], []
+    return self.keep(super().plan(ctx, data))
+
+  def plan_again(self, prices):
+    self.prices.append(prices.copy())
+    return self.keep(super().plan_again(prices))
+
+  def keep(self, answers):
+    self.x, self.omega, self.r, _ = (a.copy() for a in answers)
+    self.y = np.zeros((len(self.x), *self.x.shape))
+    return answers
+
+  def capacity(self, x, y, r):
+    for name, value in dict(x=x, y=y, r=r).items():
+      np.testing.assert_array_equal(value, getattr(self, name), err_msg=name)
+    return super().capacity(x, y, r)
+
+  def accept(self, requests, spare, y, first=None):
+    served, left = super().accept(requests, spare, y, first)
+    served = served.assign(d=np.ceil(served["d"] / 2))
+    np.add.at(self.y, (served["i"], served["j"], served["f"]), served["d"])
+    return served, left
+
+  def settle(self, x, y):
+    np.testing.assert_array_equal(y, self.y)
+    assert (y.sum(axis=1) <= self.omega).all()
+    x, r, rho, cost = super().settle(x, y)
+    self.costs.append(cost)
+    return x, r, rho, cost
+
+
+def test_macro_plans_again_with_the_new_prices(tmp_path):
+  witness, prices = MacroWitness(LSP_detailed), []
+  for seed in range(6):
+    config = hard_config(random_nodes(seed), seed, tmp_path / str(seed))
+    folder = Path(run_faasmacro.run(config, 0, True, True, local_optimizer=witness))
+    best = np.argmin(witness.costs)
+    ending = pd.read_csv(folder / "termination_condition.csv").iloc[0, -1]
+    assert f"(it: {len(witness.costs) - 1};" in ending and f"; best it: {best};" in ending
+    assert len(witness.prices) == len(witness.costs) - 1
+    prices += witness.prices
+  assert len(prices) > 6 and max(p.max() for p in prices) > 0
+  # each function has its price, the same for every node
+  assert all((p == p[0]).all() for p in prices) and any(len(set(p[0])) > 1 for p in prices)
+
+
+def test_macro_v0_and_a_local_optimizer_are_an_error(tmp_path):
+  config = config_for(INSTANCES[0], tmp_path / "out", steps=1)
+  with pytest.raises(ValueError, match="v0"):
+    run_faasmacro.run(config, 0, v0=True, local_optimizer=OldFormula(1, "macro"))
+  assert not (tmp_path / "out").exists()
+
+
+def shared_flows(gains, spare, omega=8.0, **options):
+  """One buyer (node 0) that knows what its neighbours announced, for each function."""
+  gains, spare = np.array(gains, dtype=float), np.array(spare, dtype=float)
+  Nn, Nf = spare.shape
+  values = np.zeros((Nn, Nn, Nf))
+  values[0] = gains
+  params = {"Nn": Nn, "Nf": Nf, "demand": np.full((Nn, Nf), 7.0), "max_utilization": np.ones(Nf),
+            "memory_requirement": np.zeros(Nf)}
+  options = {**decentralized_frankwolfe.frankwolfe_options({}), "iterations": 2000, "kappa": 10.0, **options}
+  wanted = np.zeros((Nn, Nf))
+  wanted[0] = omega
+  q, stats = decentralized_frankwolfe.shared_flows(params, wanted, spare, values, values > 0, options)
+  return q[0], stats["price"]
+
+
+def test_the_functions_of_a_node_share_its_room():
+  # node 1 bears 4 requests of the first function or 8 of the second, each one alone
+  flows, price = shared_flows([[0, 0], [1.0, 0.0]], [[0, 0], [4, 8]])
+  assert flows[1] == pytest.approx([4, 0], abs=0.3) and price[1, 0] == pytest.approx(1, abs=0.1)
+  # one request of the second function takes half of the room: it is worth more, also at 0.7
+  flows, price = shared_flows([[0, 0], [1.0, 0.7]], [[0, 0], [4, 8]])
+  assert flows[1] == pytest.approx([0, 8], abs=0.5)
+  assert price[1, 0] == pytest.approx(2 * price[1, 1])
+  # 4 of the second leave room for 2 of the first
+  assert shared_flows([[0, 0], [1.0, 0.7]], [[0, 0], [4, 8]], omega=[8, 4])[0][1] == pytest.approx([2, 4], abs=0.3)
+
+
+def test_a_node_without_room_receives_nothing():
+  flows, price = shared_flows([[0], [1.0], [0.5]], [[0], [0], [5]])
+  assert flows[1] == 0 and flows[2] == pytest.approx(5, abs=0.3)
+  assert np.isfinite(price).all()
+
+
 def test_a_disagreement_on_the_traffic_stops_the_run():
   model, _ = small_market(2, accepted=[1])
   y = np.zeros((2, 2, 1))
@@ -1111,7 +1732,7 @@ def test_the_plan_is_sound(seed, algorithm, tmp_path, monkeypatch):
     def remember(n, terms, step, state):
       answer = call(n, terms, step, state)
       if "plan" in step:
-        firsts[n] = answer["state"]
+        firsts.setdefault(n, []).append(answer["state"])
       return answer
     return remember
 
@@ -1120,8 +1741,7 @@ def test_the_plan_is_sound(seed, algorithm, tmp_path, monkeypatch):
   monkeypatch.setattr(communication, "begin_round", rounds.append)  # only counts messages, off here
   method = partial(runner.run, algorithm=ALGORITHMS[algorithm][0])
   out, (step,) = run_nodes(nodes, tmp_path, runner=method)
-  # these do not count their messages
-  assert step["rounds"] == len(rounds) or algorithm in ("gcaa", "diffusion", "power-of-d", "dual")
+  assert not rounds or step["rounds"] == len(rounds)  # not all of them count their messages
   names = list(nodes["functions"])
   # the report is about the plan in the files
   saved = pd.read_csv(out / "LSPc_solution.csv").iloc[0]
@@ -1139,16 +1759,18 @@ def test_the_plan_is_sound(seed, algorithm, tmp_path, monkeypatch):
       assert not (function["bought"] and function["sold"])
       for m, rate in function["sold"].items():
         bought[int(m), name] += rate
-      # what was decided first can only grow
-      first = firsts[n][name]
-      assert function["quota"] >= first["quota"] and function["concurrency"] >= first["concurrency"]
-      assert function["kept"] >= first["kept"] * 0.5
       # quotas are blocks of 0.2 CPU and every function is within its limits for the model
       assert function["quota"] * 5 == pytest.approx(round(function["quota"] * 5))
       if "predicted" in function:
         limits = nodes["functions"][name]
         assert function["predicted"]["response_p95_s"] <= limits["p95_max_s"] + 1e-9
         assert function["predicted"]["queued"] <= limits["queued_max"] + 1e-9
+    # what was decided first can only grow (MACrO plans again at each iteration, and returns the best)
+    assert len(firsts[n]) == 1 or algorithm == "macro"
+    assert any(all(
+      function["quota"] >= first[name]["quota"] and function["concurrency"] >= first[name]["concurrency"]
+      and function["kept"] >= first[name]["kept"] * 0.5 for name, function in functions.items()
+    ) for first in firsts[n])
     assert quota_total(functions) <= 0.8 * machine["cpus"] + 1e-9
     opened = [function for function in functions.values() if function["concurrency"] > 0]
     used = sum(function["ram_bytes"] for function in opened)

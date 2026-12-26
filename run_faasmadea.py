@@ -953,8 +953,8 @@ def run(
   """``local_optimizer``: how each node decides (local_optimizers), by default the linear problems,
   with the other options. It replaces the rule start_additional_replicas with its ``grow``, and
   ends the name of the method, that starts with ``name``."""
-  if local_optimizer is not None and (refine_welfare or detailed_init or selective_memory):
-    raise ValueError("local_optimizer excludes refine_welfare, detailed_init and selective_memory")
+  if local_optimizer is not None and (detailed_init or selective_memory):
+    raise ValueError("local_optimizer excludes detailed_init and selective_memory")
   if config.get('communication_metrics', False) and (refine_welfare or rules is not None):
     raise ValueError('communication metrics unsupported for refinement or custom rules')
   if selective_memory:
@@ -1009,6 +1009,7 @@ def _solve_step(ctx, t: int, data: dict, *, rules, refinement, detailed_init=Fal
     from madea_pg import refine_solution
     state.best_centralized_solution, stats = refine_solution(
       sp_data, state.best_centralized_solution, ctx.config, ctx.time_limit - step_time.current_modelled(),
+      local_optimizer=local_optimizer, last=(sp_x, state.y, state.sp_r),
     )
     refinement.append({"time": t, **stats})
   with step_time.untimed():

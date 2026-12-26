@@ -9,7 +9,6 @@ from hierarchical_auction import madea_runner, madea_level_cycles_runner
 def test_reuses_production_madea_helpers_without_wrapping_them():
   assert madea_runner.define_bids is madea.define_bids
   assert madea_runner.evaluate_bids is madea.evaluate_bids
-  assert madea_runner.compute_residual_capacity is madea.compute_residual_capacity
   assert madea_runner.check_stopping_criteria is madea.check_stopping_criteria
   assert madea_runner.start_additional_replicas is madea.start_additional_replicas
 

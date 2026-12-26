@@ -21,15 +21,10 @@ MAFW + PG variant used as an ablation.  Like the hierarchical runner, the time
 budget is wall-clock time per timestep.
 """
 
-from run_faasmacro import (
-  compute_social_welfare,
-  parallel_solver_run,
-  solve_subproblem,
-)
-from run_faasmadea import (
-  check_ls_pr_feasibility_from_fixed_y,
-  compute_residual_capacity,
-)
+from local_optimizers import LocalOptimizer, named
+from local_optimizers.linear import Linear
+from run_faasmacro import parallel_solver_run
+from run_faasmadea import check_ls_pr_feasibility_from_fixed_y
 from utils.faasmacro import compute_centralized_objective
 from models.sp import LSP, LSPr
 from decentralized_frankwolfe import (
@@ -58,17 +53,13 @@ RESULT_NAMES = {
 }
 
 
-def _update_from_lspr(spr, sp_data, agents, solver_name, solver_options, y, parallelism):
+def _settle(local_optimizer, x, y):
   with step_time.untimed():
-    bad_nodes = check_ls_pr_feasibility_from_fixed_y(sp_data, y)
+    bad_nodes = check_ls_pr_feasibility_from_fixed_y(local_optimizer.data, y)
     if bad_nodes:
       raise RuntimeError(f"LSPr infeasible from fixed y assignments: {bad_nodes}")
-  rmp_omega = y.sum(axis=1)
-  spr_sol, spr_obj, _, spr_runtime = compute_social_welfare(
-    spr, sp_data, agents, solver_name, solver_options, y, rmp_omega, parallelism
-  )
-  sp_x, _, _, _, sp_r, sp_rho = spr_sol
-  return sp_x, sp_r, sp_rho, rmp_omega
+  sp_x, sp_r, sp_rho, _ = local_optimizer.settle(x, y)
+  return sp_x, sp_r, sp_rho, y.sum(axis=1)
 
 
 OUTPUTS = {"LSPc": run_frame.Output(checkpoint=True)}
@@ -83,7 +74,9 @@ def run(
     *,
     hierarchy: bool = True,
     refine_welfare: bool = False,
+    local_optimizer: LocalOptimizer | None = None,
   ) -> str:
+  method, config = named(RESULT_NAMES[(hierarchy, refine_welfare)], config, local_optimizer)
   if "opt_solution_folder" in config:
     raise ValueError("hierarchical FaaS-MAFW does not support fixed replicas")
   if refine_welfare:
@@ -92,11 +85,11 @@ def run(
   stats, refinement = [], []  # frankwolfe_stats.csv and refinement.csv rows of the whole run
   folder = run_frame.run(
     config, parallelism, log_on_file=log_on_file, disable_plotting=disable_plotting,
-    method=RESULT_NAMES[(hierarchy, refine_welfare)], outputs=OUTPUTS,
+    method=method, outputs=OUTPUTS,
     solve_step=partial(
       _solve_step, hierarchy=hierarchy, refinement=refinement if refine_welfare else None,
       options=frankwolfe_options(config["solver_options"]), auction_options=build_auction_options(config),
-      rng=np.random.default_rng(config["seed"]), stats=stats,
+      rng=np.random.default_rng(config["seed"]), stats=stats, local_optimizer=local_optimizer,
     ),
   )
   pd.DataFrame(stats).to_csv(os.path.join(folder, "frankwolfe_stats.csv"), index=False)
@@ -106,9 +99,9 @@ def run(
 
 
 def _solve_step(ctx, t: int, data: dict, *, hierarchy: bool, refinement, options: dict,
-                auction_options: dict, rng, stats: list) -> run_frame.StepResult:
+                auction_options: dict, rng, stats: list,
+                local_optimizer: LocalOptimizer | None = None) -> run_frame.StepResult:
   Nn, Nf, tolerance = ctx.Nn, ctx.Nf, ctx.tolerance
-  loadt = data[None]["incoming_load"]
   with step_time.untimed():
     latency = ctx.dense_latency
     if refinement is not None:
@@ -117,13 +110,10 @@ def _solve_step(ctx, t: int, data: dict, *, hierarchy: bool, refinement, options
     else:
       pg_reserve = 0.0
   coordination_limit = ctx.time_limit - pg_reserve
-  sp_data = deepcopy(data)
-  (
-    sp_data, sp_x, _, _, sp_omega, sp_r, sp_rho, _, _, _, _
-  ) = solve_subproblem(
-    sp_data, ctx.agents, LSP(), ctx.solver_name, ctx.general_options, ctx.parallelism
-  )
-  spr = LSPr()
+  if local_optimizer is None:
+    local_optimizer = Linear(LSP, restricted=LSPr)
+  sp_x, sp_omega, sp_r, sp_rho = local_optimizer.plan(ctx, data)
+  sp_data = local_optimizer.data
   with step_time.untimed():  # dense copies of the instance (simulation bookkeeping)
     fw_params = fw_parameters(sp_data)
   y = np.zeros((Nn, Nn, Nf))
@@ -132,12 +122,13 @@ def _solve_step(ctx, t: int, data: dict, *, hierarchy: bool, refinement, options
   engine = IterativeHierarchicalAuctionEngine(
     neighborhood=ctx.neighborhood, num_functions=Nf, service_quantum=np.ones(Nf),
     max_depth=ctx.config.get("max_hierarchy_depth", 3), auction_options=auction_options,
+    local_optimizer=local_optimizer,
   ) if hierarchy else None
 
   def snapshot():  # observer: global incumbent and feasibility check
-    return run_frame.snapshot(
-      sp_data, Nn, Nf, sp_data, loadt, sp_x, sp_r, sp_rho, None, y, None, None, None, None
-    )
+    with step_time.untimed():
+      csol = local_optimizer.solution(sp_x, y, sp_r, sp_rho)
+      return csol, run_frame.score(sp_data, csol)
 
   # the local solution without forwarding is the first incumbent
   best = run_frame.Incumbent(*reversed(snapshot()))
@@ -146,20 +137,19 @@ def _solve_step(ctx, t: int, data: dict, *, hierarchy: bool, refinement, options
     y_new, fw_stats = frankwolfe_assignments(
       omega, y, sp_x, sp_r, sp_rho, sp_data, ctx.neighborhood, latency, fairness,
       options, rng, tolerance=tolerance, params=fw_params,
+      local_optimizer=local_optimizer if local_optimizer.accept_grows else None,
     )
     price = fw_stats.pop("price")
     if y_new.sum() > tolerance:
       y = y + y_new
       y[np.abs(y) < tolerance] = 0.0
-      sp_x, sp_r, sp_rho, rmp_omega = _update_from_lspr(
-        spr, sp_data, ctx.agents, ctx.solver_name, ctx.general_options, y, ctx.parallelism
-      )
+      sp_x, sp_r, sp_rho, rmp_omega = _settle(local_optimizer, sp_x, y)
       fairness += (rmp_omega > tolerance)
       omega = sp_omega - rmp_omega
       omega[np.abs(omega) < tolerance] = 0.0
     accepted_higher = 0.0
     if engine is not None and (omega > tolerance).any():
-      _, blackboard, _ = compute_residual_capacity(sp_x, y, sp_r, sp_data)
+      _, blackboard, _ = local_optimizer.capacity(sp_x, y, sp_r)
       result = engine.run_higher_levels(
         y=y, omega=omega, residual_capacity=blackboard,
         node_prices=np.maximum(price, 0.0), latency=latency, fairness=fairness,
@@ -168,9 +158,7 @@ def _solve_step(ctx, t: int, data: dict, *, hierarchy: bool, refinement, options
         accepted_higher = float((result.y - y).sum())
         y = result.y
         y[np.abs(y) < tolerance] = 0.0
-        sp_x, sp_r, sp_rho, rmp_omega = _update_from_lspr(
-          spr, sp_data, ctx.agents, ctx.solver_name, ctx.general_options, y, ctx.parallelism
-        )
+        sp_x, sp_r, sp_rho, rmp_omega = _settle(local_optimizer, sp_x, y)
         fairness += (rmp_omega > tolerance)
         omega = sp_omega - rmp_omega
         omega[np.abs(omega) < tolerance] = 0.0
@@ -199,6 +187,7 @@ def _solve_step(ctx, t: int, data: dict, *, hierarchy: bool, refinement, options
     from madea_pg import refine_solution
     incumbent, refined = refine_solution(
       sp_data, incumbent, ctx.config, ctx.time_limit - step_time.current_modelled(),
+      local_optimizer=local_optimizer, last=(sp_x, y, sp_r),
     )
     refinement.append({"time": t, **refined, "coordination_rounds": it + 1,
                        "pg_reserve": pg_reserve})
@@ -226,13 +215,13 @@ def _price_repair(config):
   return config
 
 
-def run_mafw_b(config, parallelism, log_on_file=False, disable_plotting=False):
+def run_mafw_b(config, parallelism, log_on_file=False, disable_plotting=False, *, local_optimizer=None):
   """FaaS-MAFW-b: MAFW whose repair does not use the senders' beta."""
   from decentralized_frankwolfe import run as run_mafw
-  return run_mafw(_price_repair(config), parallelism, log_on_file, disable_plotting)
+  return run_mafw(_price_repair(config), parallelism, log_on_file, disable_plotting, local_optimizer=local_optimizer)
 
 
-def run_flat_pg_b(config, parallelism, log_on_file=False, disable_plotting=False):
+def run_flat_pg_b(config, parallelism, log_on_file=False, disable_plotting=False, *, local_optimizer=None):
   return run(_price_repair(config), parallelism, log_on_file, disable_plotting,
-             hierarchy=False, refine_welfare=True)
+             hierarchy=False, refine_welfare=True, local_optimizer=local_optimizer)
 

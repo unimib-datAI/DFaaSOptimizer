@@ -75,8 +75,8 @@ def run(
   """``local_optimizer``: how each node decides (local_optimizers), by default the linear problems,
   with these options. ``name`` starts the name of its results; of the ``rules`` it replaces the last
   one, with its ``grow``."""
-  if local_optimizer is not None and (refine_welfare or detailed_init or selective_memory):
-    raise ValueError("local_optimizer excludes refine_welfare, detailed_init and selective_memory")
+  if local_optimizer is not None and (detailed_init or selective_memory):
+    raise ValueError("local_optimizer excludes detailed_init and selective_memory")
   # local rules (define_bids, evaluate_bids, start_additional_replicas): MADEA's by default
   if config.get('communication_metrics', False) and (refine_welfare or rules is not None):
     raise ValueError('communication metrics unsupported for refinement or custom rules')
@@ -288,6 +288,7 @@ def _solve_step(ctx, t: int, data: dict, *, rules: dict, refinement, detailed_in
     from madea_pg import refine_solution
     best_centralized_solution, stats = refine_solution(
       sp_data, best_centralized_solution, ctx.config, ctx.time_limit - step_time.current_modelled(),
+      local_optimizer=local_optimizer, last=(sp_x, y, sp_r),
     )
     refinement.append({"time": t, **stats})
   with step_time.untimed():

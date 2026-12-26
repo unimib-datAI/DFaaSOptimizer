@@ -7,7 +7,7 @@ from run_faasmadea import (
   confirm_memory_bid_batch,
   start_additional_replicas,
 )
-from local_optimizers import LocalOptimizer
+from local_optimizers import LocalOptimizer, named
 from local_optimizers.linear import Linear
 from utils.centralized import (
   ping_pong_forbidden_hosts
@@ -319,17 +319,6 @@ def run(
     solve_step=partial(assignment_step, options=options, assign=define_assignments,
                        local_optimizer=local_optimizer),
   )
-
-
-def named(method: str, config: dict, local_optimizer: LocalOptimizer | None) -> tuple[str, dict]:
-  """The method and its configuration with how each node decides (local_optimizers): by default
-  the linear problems, and nothing changes."""
-  if local_optimizer is None:
-    return method, config
-  if "opt_solution_folder" in config:
-    raise ValueError("this local optimizer does not support opt_solution_folder")
-  method = f"{method}-{local_optimizer.name}"
-  return method, {**config, "algorithm": method, "local_reference": local_optimizer.name}
 
 
 def _diffusion_options(solver_options: dict) -> dict:

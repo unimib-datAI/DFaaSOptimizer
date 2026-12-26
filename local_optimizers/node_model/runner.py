@@ -14,15 +14,24 @@ from pathlib import Path
 import pandas as pd
 
 import decentralized_auction
+import decentralized_bestresponse
 import decentralized_diffusion
 import decentralized_dual
+import decentralized_frankwolfe
 import decentralized_gcaa
 import decentralized_greedy_rr
+import decentralized_potentialgame
 import decentralized_powerd
+import hierarchical_frankwolfe
 import hierarchical_auction.runner
 import madea2
+import madea_pg
+import one_shot_pg
+import plasma.runner
+import plasma.welfare
+import run_faasmacro
 import run_faasmadea
-from hierarchical_auction import madea_cycles_runner, madea_level_cycles_runner
+from hierarchical_auction import madea_cycles_runner, madea_level_cycles_runner, madea_runner
 from hierarchical_auction.iterative_engine import IterativeHierarchicalAuctionEngine
 from local_optimizers.node_model.instance import SETTINGS, load_nodes
 from local_optimizers.node_model.node_plan import node_plan
@@ -42,9 +51,31 @@ ALGORITHMS = {
   "madea2-b": madea2.run_b,
   "hierarchical-madea": madea_level_cycles_runner.run,
   "hierarchical-madea-cycles": madea_cycles_runner.run,
+  "hierarchical-madea-legacy": madea_runner.run,
   "diffusion": decentralized_diffusion.run,
   "power-of-d": decentralized_powerd.run,
   "dual": decentralized_dual.run,
+  "macro": run_faasmacro.run,
+  "plasma": plasma.runner.run,
+  "plasma-welfare": plasma.welfare.run,
+  "best-response": decentralized_bestresponse.run_br_s,
+  "best-response-random": decentralized_bestresponse.run_br_r,
+  "best-response-reopt": decentralized_bestresponse.run_br_o,
+  "potential-game": decentralized_potentialgame.run_pg_s,
+  "potential-game-random": decentralized_potentialgame.run_pg_r,
+  "frank-wolfe": decentralized_frankwolfe.run,
+  "frank-wolfe-price": hierarchical_frankwolfe.run_mafw_b,
+  "hierarchical-frank-wolfe": hierarchical_frankwolfe.run,
+  # followed by a potential game
+  "one-shot-pg": one_shot_pg.run,
+  "madea2-one-shot-pg": madea2.run_one_shot_pg,
+  "madea2-b-one-shot-pg": madea2.run_one_shot_b_pg,
+  "hierarchical-one-shot-pg": one_shot_pg.run_hierarchical,
+  "madea-pg": madea_pg.run,
+  "hierarchical-madea-pg": madea_pg.run_hierarchical,
+  "frank-wolfe-pg": hierarchical_frankwolfe.run_flat_pg,
+  "frank-wolfe-price-pg": hierarchical_frankwolfe.run_flat_pg_b,
+  "hierarchical-frank-wolfe-pg": hierarchical_frankwolfe.run_hierarchical_pg,
 }
 
 

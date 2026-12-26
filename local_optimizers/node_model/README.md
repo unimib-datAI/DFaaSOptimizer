@@ -18,6 +18,16 @@ neighbour and how many to the cloud. The algorithm does not change:
 | `FaaS-MADiG-node-model` (diffusion) | `decentralized_diffusion.py` | `FaaS-MADiG` |
 | `FaaS-MAPoD-node-model` (power of d) | `decentralized_powerd.py` | `FaaS-MAPoD` |
 | `FaaS-MALD-node-model` (dual) | `decentralized_dual.py` | `FaaS-MALD` |
+| `hierarchical-madea-legacy-node-model` | `hierarchical_auction/madea_runner.py` | `HierarchicalMADeA` |
+| `FaaS-MABR-S-node-model`, `-R-`, `-O-` (best response) | `decentralized_bestresponse.py` | `FaaS-MABR-S`, `-R`, `-O` |
+| `FaaS-MAPG-S-node-model`, `-R-` (potential games) | `decentralized_potentialgame.py` | `FaaS-MAPG-S`, `-R` |
+| `FaaS-MAFW-node-model`, `Hierarchical-MAFW-node-model` (Frank-Wolfe) | `decentralized_frankwolfe.py`, `hierarchical_frankwolfe.py` | `FaaS-MAFW`, `Hierarchical-MAFW` |
+| `FaaS-MACrO-node-model` | `run_faasmacro.py` | `FaaS-MACrO` |
+| `Plasma-node-model`, `Plasma-Welfare-node-model` | `plasma/answering.py` | `Plasma`, `Plasma-Welfare` |
+| `MADEA-pg-node-model`, `MADEA-one-shot-pg-node-model`, `MADEA2-one-shot-pg-node-model`, `MADEA2-b-one-shot-pg-node-model`, `hierarchical-one-shot-pg-node-model`, `hierarchical-madea-pg-node-model`, `MAFW-PG-node-model`, `Hierarchical-MAFW-PG-node-model` | the algorithm, then `madea_pg.py` | the same methods with `-PG` |
+
+The centralized methods and COORDINATED are not here: one solver decides for all the nodes together, with the
+formula of the replicas inside its constraints, and no node answers.
 
 What changes is the answer of each node:
 
@@ -149,9 +159,9 @@ The other algorithms, on the same cases:
 | 10 functions, two nodes overloaded | 0.51 / 0.33 | 0.66 / 0.41 | 0.66 / 0.41 | 0.63 / 0.41 | 0.63 / 0.41 | 0.65 / 0.41 |
 
 - They lose at most 0.01% of the requests; 2-4% of the functions are over a limit; the longest p95 is 1.4 s for MADEA
-  and 1.6 s for the last three. They end in 12-17 rounds, the dual in 3; but in each round of the dual buyers and
+  and 1.6 s for the last three. They end in 12-17 rounds in the mean, the dual in 3; but in each round of the dual buyers and
   sellers exchange prices up to 50 times: 68 exchanges per case in the mean, 151 at most (24 cases).
-- MADEA is the best of all in `value`, by up to 0.01 over the one-shot auction: a better offer can take the place of
+- MADEA is the best of these in `value`, by up to 0.01 over the one-shot auction: a better offer can take the place of
   a worse one. `value_per_request` rises by less than 0.004.
 - MADEA2 has the values of MADEA (the means differ by at most 0.002). Its buyers say what their requests are worth
   and `node-plan` gives the free memory to the best ones for each byte, but the places that a seller opens while it
@@ -160,12 +170,31 @@ The other algorithms, on the same cases:
   one-shot auctions: that rule opens less than one place per case, and without it `value` is the same (0.766). `MADEA2-one-shot-node-model` and its variant b have the values of `MADEA-one-shot-node-model`
   (the means differ by at most 0.001).
 - `hierarchical-madea-node-model` and `hierarchical-madea-cycles-node-model` have the values of `MADEA-node-model`
-  (the means differ by at most 0.001) in 24-29 rounds instead of 12-17: MADEA already sells what can be sold, and in 24
+  (the means differ by at most 0.001) in 23-28 rounds instead of 12-14: MADEA already sells what can be sold, and in 24
   of these cases the higher levels sold nothing. They reach only the same direct neighbours.
 - In diffusion and power of d a buyer sees what it can really obtain: the capacity left and what the neighbour serves
   of less useful requests. In the original methods it also sees what is already sold, as in FaaS-MAGCAA: with
   `"residual_blackboard": false` 0.3% of the load stays without a neighbour although one still has room (24 of these
   cases), and with 10 functions `value` is lower by 0.01.
+
+The rest of the algorithms, on the same cases (MACrO with at most 30 iterations):
+
+| Cases | Best response, potential games | `frank-wolfe` | `macro`, greedy | `macro`, MILP | `plasma` | `plasma-welfare` |
+|---|---:|---:|---:|---:|---:|---:|
+| 5 functions, random loads | 0.75 / 0.73 | 0.75 / 0.74 | 0.75 / 0.73 | 0.77 / 0.74 | 0.74 / 0.72 | 0.77 / 0.72 |
+| 10 functions, random loads | 0.62 / 0.68 | 0.62 / 0.69 | 0.62 / 0.67 | 0.66 / 0.69 | 0.58 / 0.65 | 0.64 / 0.66 |
+| 5 functions, two nodes overloaded | 0.76 / 0.51 | 0.76 / 0.54 | 0.75 / 0.49 | 0.78 / 0.51 | 0.74 / 0.51 | 0.78 / 0.48 |
+| 10 functions, two nodes overloaded | 0.64 / 0.41 | 0.64 / 0.43 | 0.63 / 0.40 | 0.68 / 0.42 | 0.59 / 0.40 | 0.67 / 0.39 |
+
+- MACrO with the MILP has the best `value` of all, and `frank-wolfe` the best `value_per_request`. The first counts
+  every function of a node the same, so it rewards who serves many small functions; the second counts the requests.
+  For this reason `plasma-welfare` is second in `value` and below the others per request.
+- They lose at most 0.01% of the requests; 2-4% of the functions are over a limit; the longest p95 is 1.7 s.
+- Best response and potential games end in 3 rounds, Frank-Wolfe in 5, in 0.3 s; PLASMA always takes its 20 rounds,
+  1.5 s; MACrO takes 25 iterations in the mean, 7 s with the greedy rule and 9 s with the MILP (Gurobi).
+- The variants of best response and potential games differ by at most 0.02 in every row, those of Frank-Wolfe by 0.002.
+- The `-pg` variants have the values of the algorithms they refine (the means are equal, a single case differs by 0.003
+  at most): here a request is worth the same with every neighbour, so there is no better place to move it to.
 
 With all of them, neighbours never made one of these cases worse. "Over a limit" is by more than 10%: the model is
 wrong by a few percent.
@@ -189,14 +218,41 @@ The first three methods take about 0.2 s with 5 functions and 0.5-0.6 s with 10,
 power of d take up to four times as long, because they ask the nodes something in every round, and the hierarchical
 MADEA almost twice as long as MADEA. `FaaS-MAGCAA-node-model` takes 1-3 s, because of its 100 rounds.
 
+## What some algorithms do with these nodes
+
+- **Best response, potential games.** A node keeps what its plan says and chooses again only where to send the rest. It
+  asks the sellers for what is new; what they refuse stays where it was. A seller whose buyer leaves gets the room
+  back, but never a smaller quota.
+- **Frank-Wolfe.** All the functions of a node share its room: a request of a function takes one part of what the node
+  could serve of that function alone. The rounded flows are then proposed to the nodes, that have the last word.
+- **FaaS-MACrO.** There are no offers: each node says how many requests it wants to forward, and the coordinator assigns
+  them. The prices of the functions change at each iteration, the nodes plan again with them, and the best iteration
+  counts. The coordinator is the one of the project, with the room announced by the nodes in place of replicas and
+  memory: the MILP, or the greedy one if `solver_options.coordinator` has a `sorting_rule`, as in the example, that so
+  needs no solver. What a node refuses is assigned again to the others.
+- **PLASMA.** Each window exchanges all the traffic again, and what a node keeps is not part of it. Instead of choosing
+  its replicas again (and taking some away), a node opens places for what its neighbours still forward (`k_sb` rounds
+  apart, 0 = never). It needs windows with `W` = 1.
+- **PLASMA-Welfare.** Only what nobody serves is for sale: the original can also move work a node already serves.
+- **`-PG`.** The moves start from the last agreements of the nodes, because they cannot go back to those of the best
+  round; the better of the two solutions is returned.
+
 ## When the rounds end
 
-A node has almost always some memory left, even if it is useless, and its neighbours would ask for it forever. So
+Many algorithms go on as long as somebody opens new places. A node closes the places that nobody uses and can open
+them again at the next round: if it is asked the same in the same state, `grow` does not count them as new.
+In `MADEA2-b` what the buyers say changes at each round, and 2 of the 80 cases still take 100 rounds, with the values of
+the others.
+
+A node also has almost always some memory left, even if it is useless, and its neighbours would ask for it forever. So
 with a `local_optimizer` of the caller diffusion and power of d also end when the best solution has not improved for
 `patience` + 1 rounds, almost as the auctions do. Without it they end as before.
 
 ## Limits
 
+- The places that the nodes open are closed as soon as any seller is asked for something. Where the nodes move in turn
+  (best response, potential games) the last ones can find them closed already: seen in one of the 80 cases, with a
+  `value` lower by 0.003.
 - With quotas of 0.2 and 0.4 CPUs the simulator was compared with real nodes one function at a time only: mean error
   on the p95 of 9% on Intel, 11% on AMD and 5% on ARM. Several functions together were measured from 0.5 up.
 - What a node sells is bounded by the limits of its functions, not by the requests it may lose: with a `p95_max_s`

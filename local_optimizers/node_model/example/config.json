@@ -21,6 +21,7 @@
     "auction": {"epsilon": 0.01, "eta": 0.0, "zeta": 0.0, "latency_weight": 0.0, "fairness_weight": 0.0, "unit_bids": false},
     "gcaa": {"unit_bids": true, "epsilon": 0.01, "latency_weight": 0.0, "fairness_weight": 0.0},
     "diffusion": {"latency_weight": 0.0, "fairness_weight": 0.0},
+    "coordinator": {"sorting_rule": "beta"},
     "powerd": {"d": 2, "latency_weight": 0.0, "fairness_weight": 0.0},
     "node_model": {"command": "nanofaas-sim"}
   }

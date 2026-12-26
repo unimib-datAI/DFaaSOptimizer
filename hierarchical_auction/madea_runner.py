@@ -13,19 +13,14 @@ import numpy as np
 import pandas as pd
 
 from hierarchical_auction.engine import HierarchicalAuctionEngine
+from local_optimizers import LocalOptimizer, named
+from local_optimizers.linear import Linear
 from models.sp import LSP, LSPr_x
-from run_faasmacro import (
-  parallel_solver_run,
-  combine_solutions,
-  compute_centralized_objective,
-  compute_social_welfare,
-  solve_subproblem,
-)
+from run_faasmacro import parallel_solver_run, compute_centralized_objective
 
 from run_faasmadea import (
   check_ls_pr_feasibility_from_fixed_y,
   check_stopping_criteria,
-  compute_residual_capacity,
   confirm_memory_bids,
   confirm_memory_bid_batch,
   define_bids,
@@ -95,36 +90,33 @@ def run(
     parallelism: int = -1,
     log_on_file: bool = False,
     disable_plotting: bool = False,
+    *, local_optimizer: LocalOptimizer | None = None,
   ) -> str:
   auction_options = build_auction_options(config)
+  method = "HierarchicalMADeA"
+  if local_optimizer is not None:
+    method, config = named("hierarchical-madea-legacy", config, local_optimizer)
   return run_frame.run(
     config, parallelism, log_on_file=log_on_file, disable_plotting=disable_plotting,
-    method="HierarchicalMADeA", outputs=OUTPUTS,
-    solve_step=partial(_solve_step, auction_options=auction_options,
+    method=method, outputs=OUTPUTS,
+    solve_step=partial(_solve_step, auction_options=auction_options, local_optimizer=local_optimizer,
                        first_level_options=level1_options(auction_options)),
   )
 
 
 def _solve_step(ctx, t: int, data: dict, *, auction_options: dict,
-                first_level_options: dict) -> run_frame.StepResult:
+                first_level_options: dict,
+                local_optimizer: LocalOptimizer | None = None) -> run_frame.StepResult:
   Nn, Nf, tolerance = ctx.Nn, ctx.Nf, ctx.tolerance
   patience = ctx.config.get("patience", 1)
   started_at = step_time.now()
   with step_time.untimed():
     latency = ctx.dense_latency
-  loadt = data[None]["incoming_load"]
-  sp_data = deepcopy(data)
-  sp = LSP()
-  spr = LSPr_x()
-  (
-    sp_data, sp_x, _, _, sp_omega, sp_r, sp_rho, _, obj, tc, sp_runtime
-  ) = solve_subproblem(
-    sp_data, ctx.agents, sp, ctx.solver_name, ctx.general_options, ctx.parallelism,
-  )
-  with step_time.untimed():
-    if log.isEnabledFor(logging.DEBUG):
-      log.debug("    sp: DONE (%s; obj = %s; x = %s; runtime = %s)",
-                tc["tot"], obj["tot"], sp_x.tolist(), sp_runtime["tot"])
+  if local_optimizer is None:
+    local_optimizer = Linear(LSP, start_additional_replicas, LSPr_x)
+  accept = local_optimizer.accept if local_optimizer.accept_grows else None
+  sp_x, sp_omega, sp_r, sp_rho = local_optimizer.plan(ctx, data)
+  sp_data = local_optimizer.data
   u0 = np.ones((Nn, Nf)) * 0.8
   p = np.zeros((Nn, Nf))
   y = np.zeros((Nn, Nn, Nf))
@@ -143,15 +135,14 @@ def _solve_step(ctx, t: int, data: dict, *, auction_options: dict,
     service_quantum=np.ones(Nf),
     max_depth=ctx.config.get("max_hierarchy_depth", 3),
     auction_options=auction_options,
+    local_optimizer=local_optimizer,
   )
 
   while not stop:
     with step_time.untimed():
       log.info("    it = %s", it)
     s = step_time.now()
-    total_capacity, residual_capacity, ell = compute_residual_capacity(
-      sp_x, y, sp_r, sp_data,
-    )
+    total_capacity, residual_capacity, ell = local_optimizer.capacity(sp_x, y, sp_r)
     blackboard = np.maximum(0.0, total_capacity - sp_x)
     stalled = (
       len(accepted_queue) >= accepted_queue.maxlen
@@ -182,8 +173,8 @@ def _solve_step(ctx, t: int, data: dict, *, auction_options: dict,
       auction_y, p, additional_replicas, n_auctions = evaluate_bids(
         bids, blackboard, sp_data, y, ell, p, total_capacity, u0,
         first_level_options, sp_rho, sp_r,
-        tentatively_start_replicas=(len(memory_candidates) == 0),
-        residual_capacity = residual_capacity
+        tentatively_start_replicas=(len(memory_candidates) == 0 and accept is None),
+        residual_capacity = residual_capacity, accept = accept
       )
       rt = step_time.now() - s
       with step_time.untimed():
@@ -195,14 +186,7 @@ def _solve_step(ctx, t: int, data: dict, *, auction_options: dict,
         bad_nodes = check_ls_pr_feasibility_from_fixed_y(sp_data, y)
         if bad_nodes:
           raise RuntimeError(f"LSPr infeasible from fixed y assignments: {bad_nodes}")
-      spr_sol, spr_obj, spr_tc, spr_runtime = compute_social_welfare(
-        spr, sp_data, ctx.agents, ctx.solver_name, ctx.general_options,
-        y, rmp_omega, ctx.parallelism, sp_x
-      )
-      with step_time.untimed():
-        log.debug("        solve 'restricted problem': DONE (%s; obj: %s; runtime = %s)",
-                  spr_tc, spr_obj, spr_runtime)
-      _, _, _, _, sp_r, sp_rho = spr_sol
+      sp_x, sp_r, sp_rho, _ = local_optimizer.settle(sp_x, y)
       omega = sp_omega - rmp_omega
       omega[np.abs(omega) < tolerance] = 0.0
       with step_time.untimed():
@@ -219,9 +203,7 @@ def _solve_step(ctx, t: int, data: dict, *, auction_options: dict,
         memory_bids = confirm_memory_bid_batch(memory_candidates, omega, tolerance=tolerance, confirm=confirm_memory_bids)
     if len(memory_bids) > 0 and not (additional_replicas > 0).any():
       s = step_time.now()
-      additional_replicas, sp_rho = start_additional_replicas(
-        memory_bids, sp_r, sp_data, sp_rho,
-      )
+      additional_replicas, sp_rho = local_optimizer.grow(memory_bids, sp_r, sp_rho)
       sp_r += additional_replicas
       e = step_time.now()
       with step_time.untimed():
@@ -229,9 +211,7 @@ def _solve_step(ctx, t: int, data: dict, *, auction_options: dict,
           log.debug("        additional replicas started: DONE (a = %s; rho = %s; runtime = %s)",
                     additional_replicas.tolist(), sp_rho.tolist(), e - s)
     s = step_time.now()
-    _, residual_capacity, _ = compute_residual_capacity(
-      sp_x, y, sp_r, sp_data,
-    )
+    _, residual_capacity, _ = local_optimizer.capacity(sp_x, y, sp_r)
     result = engine.run_higher_levels(
       y=y,
       omega=omega,
@@ -252,26 +232,15 @@ def _solve_step(ctx, t: int, data: dict, *, auction_options: dict,
         bad_nodes = check_ls_pr_feasibility_from_fixed_y(sp_data, y)
         if bad_nodes:
           raise RuntimeError(f"LSPr infeasible from fixed y assignments: {bad_nodes}")
-      spr_sol, spr_obj, spr_tc, spr_runtime = compute_social_welfare(
-        spr, sp_data, ctx.agents, ctx.solver_name, ctx.general_options,
-        y, rmp_omega, ctx.parallelism, sp_x
-      )
-      _, _, _, _, sp_r, sp_rho = spr_sol
-      with step_time.untimed():
-        log.debug("        solve 'restricted problem': DONE (%s; obj: %s; runtime = %s)",
-                  spr_tc, spr_obj, spr_runtime)
+      sp_x, sp_r, sp_rho, _ = local_optimizer.settle(sp_x, y)
     omega = sp_omega - rmp_omega
     omega[np.abs(omega) < tolerance] = 0.0
     fairness += (rmp_omega > 0).astype(fairness.dtype)
     accepted_queue.append(float(rmp_omega.sum()))
 
-    _, final_residual, _ = compute_residual_capacity(sp_x, y, sp_r, sp_data)
+    _, final_residual, _ = local_optimizer.capacity(sp_x, y, sp_r)
     with step_time.untimed():
-      combined = combine_solutions(
-        Nn, Nf, sp_data, loadt,
-        sp_x, sp_r, sp_rho,
-        None, y, None, None, None, None,
-      )
+      combined = local_optimizer.solution(sp_x, y, sp_r, sp_rho)
       cost = compute_centralized_objective(
         sp_data, combined["sp"]["x"], combined["sp"]["y"], combined["sp"]["z"],
       )
