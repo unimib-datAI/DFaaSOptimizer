@@ -8,17 +8,14 @@ from utils import run_frame, step_time
 import numpy as np
 import pandas as pd
 
-from decentralized_diffusion import evaluate_assignments
+from decentralized_diffusion import evaluate_assignments, named
+from local_optimizers import LocalOptimizer
+from local_optimizers.linear import Linear
 from models.sp import LSP, LSP_fixedr, LSPr, LSPr_fixedr
-from run_faasmacro import (
-  parallel_solver_run,
-  compute_social_welfare,
-  solve_subproblem,
-)
+from run_faasmacro import parallel_solver_run
 from run_faasmadea import (
   check_ls_pr_feasibility_from_fixed_y,
   check_stopping_criteria,
-  compute_residual_capacity,
   start_additional_replicas,
 )
 from utils.centralized import (
@@ -269,7 +266,7 @@ def dual_coordination_round(
   gap_info = {
     "LB": best_lb, "UB": best_ub, "gap": gap,
     "inner_iterations": k, "lam": lam, "best_lam": best_lam,
-    "lb_history": lb_history,
+    "lb_history": lb_history, "scores": scores,
   }
   return best_y, memory_bids, gap_info, n_active
 
@@ -296,13 +293,23 @@ def parse_arguments() -> argparse.Namespace:
 
 
 def _capacity_state(
-    sp_x: np.array, y: np.array, sp_r: np.array, sp_data: dict
+    local_optimizer: LocalOptimizer, sp_x: np.array, y: np.array, sp_r: np.array,
   ) -> Tuple[np.array, np.array, np.array, np.array]:
-  capacity, residual_capacity, ell = compute_residual_capacity(
-    sp_x, y, sp_r, sp_data
-  )
+  capacity, residual_capacity, ell = local_optimizer.capacity(sp_x, y, sp_r)
   blackboard = np.maximum(0.0, capacity - sp_x)
   return capacity, residual_capacity, ell, blackboard
+
+
+def _served(local_optimizer: LocalOptimizer, sold: np.array, scores: np.array, residual_capacity: np.array,
+            y: np.array) -> np.array:
+  """What the sellers can serve of the ``sold`` traffic of a round, all their functions together."""
+  with step_time.untimed():
+    i, j, f = np.nonzero(sold > 0)
+    requests = pd.DataFrame({"i": i, "j": j, "f": f, "d": sold[i, j, f], "utility": scores[i, j, f]})
+  requests, _ = local_optimizer.accept(requests, residual_capacity, y, first="utility")
+  served = np.zeros_like(sold)
+  served[requests["i"], requests["j"], requests["f"]] = requests["d"]
+  return served
 
 
 CERTIFICATE_COLUMNS = [
@@ -328,13 +335,15 @@ def run(
     parallelism: int,
     log_on_file: bool = False,
     disable_plotting: bool = False,
+    *, local_optimizer: LocalOptimizer | None = None,
   ) -> str:
+  method, config = named("FaaS-MALD", config, local_optimizer)
   certificate = []  # coordination_certificate.csv rows of the whole run
   folder = run_frame.run(
     config, parallelism, log_on_file=log_on_file, disable_plotting=disable_plotting,
-    method="FaaS-MALD", outputs=run_frame.LSP_OUTPUTS,
+    method=method, outputs=run_frame.LSP_OUTPUTS,
     solve_step=partial(_solve_step, options=_dual_options(config["solver_options"]),
-                       certificate=certificate),
+                       certificate=certificate, local_optimizer=local_optimizer),
   )
   pd.DataFrame(certificate, columns=CERTIFICATE_COLUMNS).to_csv(
     os.path.join(folder, "coordination_certificate.csv"), index=False,
@@ -342,18 +351,15 @@ def run(
   return folder
 
 
-def _solve_step(ctx, t: int, data: dict, *, options: dict, certificate: list) -> run_frame.StepResult:
+def _solve_step(ctx, t: int, data: dict, *, options: dict, certificate: list,
+                local_optimizer: LocalOptimizer | None = None) -> run_frame.StepResult:
   Nn, Nf, tolerance = ctx.Nn, ctx.Nf, ctx.tolerance
-  loadt = data[None]["incoming_load"]
   fixed = ctx.reference is not None
-  sp_data = ctx.step_data(data, t)
-  sp = LSP_fixedr() if fixed else LSP()
-  spr = LSPr_fixedr() if fixed else LSPr()
-  (
-    sp_data, sp_x, _, _, sp_omega, sp_r, sp_rho, sp_U, obj, tc, sp_runtime
-  ) = solve_subproblem(
-    sp_data, ctx.agents, sp, ctx.solver_name, ctx.general_options, ctx.parallelism
-  )
+  if local_optimizer is None:
+    local_optimizer = Linear(
+      LSP_fixedr if fixed else LSP, start_additional_replicas, LSPr_fixedr if fixed else LSPr)
+  sp_x, sp_omega, sp_r, sp_rho = local_optimizer.plan(ctx, ctx.step_data(data, t))
+  sp_data = local_optimizer.data
   it = 0
   stop_searching = False
   best_solution_so_far = None
@@ -365,15 +371,14 @@ def _solve_step(ctx, t: int, data: dict, *, options: dict, certificate: list) ->
   omega = deepcopy(sp_omega)
   fairness = np.zeros((Nn, Nf))
   while not stop_searching:
-    capacity, residual_capacity, ell, blackboard = _capacity_state(
-      sp_x, y, sp_r, sp_data
-    )
+    capacity, residual_capacity, ell, blackboard = _capacity_state(local_optimizer, sp_x, y, sp_r)
     coordination_rho = np.zeros_like(sp_rho) if fixed else sp_rho
     y_inc, memory_bids, gap_info, n_active = dual_coordination_round(
       omega, residual_capacity, sp_data, ctx.neighborhood, coordination_rho,
       options, ctx.latency, fairness,
       current_y=y, tolerance=tolerance,
     )
+    y_inc = _served(local_optimizer, y_inc, gap_info["scores"], residual_capacity, y)
     additional_replicas = np.zeros((Nn, Nf))
     rmp_omega = y.sum(axis=1)
     allocation_changed = (np.abs(y_inc) > tolerance).any()
@@ -386,27 +391,17 @@ def _solve_step(ctx, t: int, data: dict, *, options: dict, certificate: list) ->
         bad_nodes = check_ls_pr_feasibility_from_fixed_y(sp_data, y)
         if bad_nodes:
           raise RuntimeError(f"LSPr infeasible from fixed y assignments: {bad_nodes}")
-      spr_sol, spr_obj, spr_tc, spr_runtime = compute_social_welfare(
-        spr, sp_data, ctx.agents, ctx.solver_name, ctx.general_options,
-        y, rmp_omega, ctx.parallelism
-      )
-      sp_x, _, _, _, sp_r, sp_rho = spr_sol
+      sp_x, sp_r, sp_rho, spr_obj = local_optimizer.settle(sp_x, y)
       omega = sp_omega - rmp_omega
       omega[np.abs(omega) < tolerance] = 0.0
     if len(memory_bids) > 0:
-      additional_replicas, sp_rho = start_additional_replicas(
-        memory_bids, sp_r, sp_data, sp_rho
-      )
+      additional_replicas, sp_rho = local_optimizer.grow(memory_bids, sp_r, sp_rho)
       sp_r += additional_replicas
       if (additional_replicas > tolerance).any():
-        capacity, residual_capacity, ell, blackboard = _capacity_state(
-          sp_x, y, sp_r, sp_data
-        )
-    csol, cobj = run_frame.snapshot(
-      sp_data, Nn, Nf, sp_data, loadt, sp_x, sp_r, sp_rho,
-      None, y, None, None, None, None
-    )
+        capacity, residual_capacity, ell, blackboard = _capacity_state(local_optimizer, sp_x, y, sp_r)
     with step_time.untimed():
+      csol = local_optimizer.solution(sp_x, y, sp_r, sp_rho)
+      cobj = run_frame.score(sp_data, csol)
       if spr_obj < best_cost_so_far or it == 0:
         best_cost_so_far = spr_obj
         best_solution_so_far = deepcopy(csol)

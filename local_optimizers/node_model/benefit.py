@@ -31,7 +31,8 @@ from local_optimizers.node_model.instance import load_nodes, write_instance
 
 LINKS = [[1, 2], [0, 2], [0, 1, 3, 4], [2, 4], [2, 3]]
 ROWS = [(5, "random"), (10, "random"), (5, "overloaded"), (10, "overloaded")]
-LINEAR = {name: partial(run, detailed_init=True) if name in ("one-shot", "hierarchical-one-shot", "madea") else run
+DETAILED = ("one-shot", "hierarchical-one-shot", "madea", "hierarchical-madea", "hierarchical-madea-cycles")
+LINEAR = {name: partial(run, detailed_init=True) if name in DETAILED else run
           for name, run in runner.ALGORITHMS.items()}
 EXAMPLE = Path(__file__).parent / "example" / "config.json"
 

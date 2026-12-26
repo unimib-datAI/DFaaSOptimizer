@@ -216,10 +216,11 @@ def run(config, parallelism, log_on_file=False, disable_plotting=False,
 
 
 def run_one_shot(config, parallelism, log_on_file=False, disable_plotting=False,
-                 *, refine_welfare=False):
+                 *, refine_welfare=False, local_optimizer=None, name="MADEA2-one-shot"):
   """One-shot2 (and one-shot2-PG): the one-shot runner with the same rules."""
   return _one_shot.run(config, parallelism, log_on_file, disable_plotting,
-                       refine_welfare=refine_welfare, rules=_RULES)
+                       refine_welfare=refine_welfare, rules=_RULES,
+                       local_optimizer=local_optimizer, name=name)
 
 
 def run_one_shot_pg(config, parallelism, log_on_file=False, disable_plotting=False):
@@ -239,8 +240,9 @@ def run_b(config, parallelism, log_on_file=False, disable_plotting=False, *, loc
              local_optimizer=local_optimizer, name="MADEA2-b")
 
 
-def run_one_shot_b(config, parallelism, log_on_file=False, disable_plotting=False):
-  return run_one_shot(_bid_only(config), parallelism, log_on_file, disable_plotting)
+def run_one_shot_b(config, parallelism, log_on_file=False, disable_plotting=False, *, local_optimizer=None):
+  return run_one_shot(_bid_only(config), parallelism, log_on_file, disable_plotting,
+                      local_optimizer=local_optimizer, name="MADEA2-b-one-shot")
 
 
 def run_one_shot_b_pg(config, parallelism, log_on_file=False, disable_plotting=False):

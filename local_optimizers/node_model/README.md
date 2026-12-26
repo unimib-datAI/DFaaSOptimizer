@@ -7,13 +7,17 @@ neighbour and how many to the cloud. The algorithm does not change:
 | Method | Algorithm | With its linear local optimizer |
 |---|---|---|
 | `MADEA-one-shot-node-model` | `decentralized_auction.py` | `MADEA-one-shot-detailed` |
+| `MADEA2-one-shot-node-model`, `MADEA2-b-one-shot-node-model` | `madea2.py` | `FaaS-MADeA(1s)` with the rules of MADEA2 |
 | `Greedy-RR-node-model` | `decentralized_greedy_rr.py` | `Greedy-RR` |
 | `hierarchical-one-shot-node-model` | `hierarchical_auction/runner.py` | `hierarchical-one-shot-detailed` |
 | `FaaS-MAGCAA-node-model` | `decentralized_gcaa.py` | `FaaS-MAGCAA` |
 | `MADEA-node-model` | `run_faasmadea.py` | `MADEA-detailed` |
 | `MADEA2-node-model`, `MADEA2-b-node-model` | `madea2.py` | `FaaS-MADeA` with the rules of MADEA2 |
+| `hierarchical-madea-node-model` | `hierarchical_auction/madea_level_cycles_runner.py` | `hierarchical-madea-detailed` |
+| `hierarchical-madea-cycles-node-model` | `hierarchical_auction/madea_cycles_runner.py` | `hierarchical-madea-cycles-detailed` |
 | `FaaS-MADiG-node-model` (diffusion) | `decentralized_diffusion.py` | `FaaS-MADiG` |
 | `FaaS-MAPoD-node-model` (power of d) | `decentralized_powerd.py` | `FaaS-MAPoD` |
+| `FaaS-MALD-node-model` (dual) | `decentralized_dual.py` | `FaaS-MALD` |
 
 What changes is the answer of each node:
 
@@ -137,21 +141,27 @@ It sells less than the auction, for reasons that are in the algorithm and not in
 
 The other algorithms, on the same cases:
 
-| Cases | Alone | `MADEA` | `MADEA2`, `MADEA2-b` | `FaaS-MADiG` | `FaaS-MAPoD` |
-|---|---:|---:|---:|---:|---:|
-| 5 functions, random loads | 0.66 / 0.66 | 0.76 / 0.73 | 0.76 / 0.73 | 0.75 / 0.73 | 0.75 / 0.73 |
-| 10 functions, random loads | 0.50 / 0.58 | 0.64 / 0.68 | 0.64 / 0.68 | 0.62 / 0.68 | 0.62 / 0.68 |
-| 5 functions, two nodes overloaded | 0.67 / 0.41 | 0.76 / 0.51 | 0.76 / 0.51 | 0.76 / 0.51 | 0.76 / 0.51 |
-| 10 functions, two nodes overloaded | 0.51 / 0.33 | 0.66 / 0.41 | 0.66 / 0.41 | 0.63 / 0.41 | 0.63 / 0.41 |
+| Cases | Alone | `MADEA` | `MADEA2`, `MADEA2-b` | `FaaS-MADiG` | `FaaS-MAPoD` | `FaaS-MALD` |
+|---|---:|---:|---:|---:|---:|---:|
+| 5 functions, random loads | 0.66 / 0.66 | 0.76 / 0.73 | 0.76 / 0.73 | 0.75 / 0.73 | 0.75 / 0.73 | 0.75 / 0.73 |
+| 10 functions, random loads | 0.50 / 0.58 | 0.64 / 0.68 | 0.64 / 0.68 | 0.62 / 0.68 | 0.62 / 0.68 | 0.62 / 0.68 |
+| 5 functions, two nodes overloaded | 0.67 / 0.41 | 0.76 / 0.51 | 0.76 / 0.51 | 0.76 / 0.51 | 0.76 / 0.51 | 0.76 / 0.51 |
+| 10 functions, two nodes overloaded | 0.51 / 0.33 | 0.66 / 0.41 | 0.66 / 0.41 | 0.63 / 0.41 | 0.63 / 0.41 | 0.65 / 0.41 |
 
-- They lose at most 0.01% of the requests; 3-4% of the functions are over a limit; the longest p95 is 1.4 s for MADEA
-  and 1.6 s for diffusion and power of d. They end in 12-17 rounds.
+- They lose at most 0.01% of the requests; 2-4% of the functions are over a limit; the longest p95 is 1.4 s for MADEA
+  and 1.6 s for the last three. They end in 12-17 rounds, the dual in 3; but in each round of the dual buyers and
+  sellers exchange prices up to 50 times: 68 exchanges per case in the mean, 151 at most (24 cases).
 - MADEA is the best of all in `value`, by up to 0.01 over the one-shot auction: a better offer can take the place of
   a worse one. `value_per_request` rises by less than 0.004.
 - MADEA2 has the values of MADEA (the means differ by at most 0.002). Its buyers say what their requests are worth
-  and `node-plan` gives the free memory to the best ones for each byte, but here every request is worth the same:
-  these cases say little about that rule. The places that a seller opens while it answers to its bids follow the
-  order of the bids, not that rule.
+  and `node-plan` gives the free memory to the best ones for each byte, but the places that a seller opens while it
+  answers to its bids follow the order of the bids, not that rule. Here every request is worth the same; also in 20
+  cases with functions worth from 0.2 to 2 the means of MADEA and MADEA2 are equal, and so are those of the two
+  one-shot auctions: that rule opens less than one place per case, and without it `value` is the same (0.766). `MADEA2-one-shot-node-model` and its variant b have the values of `MADEA-one-shot-node-model`
+  (the means differ by at most 0.001).
+- `hierarchical-madea-node-model` and `hierarchical-madea-cycles-node-model` have the values of `MADEA-node-model`
+  (the means differ by at most 0.001) in 24-29 rounds instead of 12-17: MADEA already sells what can be sold, and in 24
+  of these cases the higher levels sold nothing. They reach only the same direct neighbours.
 - In diffusion and power of d a buyer sees what it can really obtain: the capacity left and what the neighbour serves
   of less useful requests. In the original methods it also sees what is already sold, as in FaaS-MAGCAA: with
   `"residual_blackboard": false` 0.3% of the load stays without a neighbour although one still has room (24 of these
@@ -175,8 +185,9 @@ slow answer. With two overloaded nodes it loses about 40% of the requests and ea
 hides it, because most of its pairs are on the three idle nodes.
 
 The first three methods take about 0.2 s with 5 functions and 0.5-0.6 s with 10, if the nodes work in parallel
-(Apple M3 Pro, without the final check). MADEA, MADEA2, diffusion and power of d take two to four times as long:
-they ask the nodes something in every round. `FaaS-MAGCAA-node-model` takes 1-3 s, because of its 100 rounds.
+(Apple M3 Pro, without the final check), and so do the dual and the one-shot of MADEA2. MADEA, MADEA2, diffusion and
+power of d take up to four times as long, because they ask the nodes something in every round, and the hierarchical
+MADEA almost twice as long as MADEA. `FaaS-MAGCAA-node-model` takes 1-3 s, because of its 100 rounds.
 
 ## When the rounds end
 

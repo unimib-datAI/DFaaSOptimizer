@@ -381,10 +381,13 @@ next campaign provisioning.
 
 ### Local optimizers: how each node decides, apart from the algorithm
 
-The one-shot auction, the hierarchical one-shot, Greedy-RR, FaaS-MAGCAA, MADEA, MADEA2, FaaS-MADiG and
-FaaS-MAPoD take a `local_optimizer` ([`local_optimizers`](local_optimizers/__init__.py)): an object that answers
+The one-shot auction, MADEA, MADEA2 (also one-shot), the hierarchical one-shot and MADEA (`hierarchical-madea`,
+`hierarchical-madea-cycles`), Greedy-RR, FaaS-MAGCAA, FaaS-MADiG, FaaS-MAPoD and FaaS-MALD take a
+`local_optimizer` ([`local_optimizers`](local_optimizers/__init__.py)): an object that answers
 for the nodes (what they keep, what more they can serve, what they accept, when they grow).
-Without it they use `Linear`, the local problems they always had, with the same results.
+Without it they use `Linear`, the local problems they always had, with the same results. In the other methods
+(Frank-Wolfe, FaaS-MACrO, PLASMA, best response and potential games) the linear capacity is part of the
+algorithm itself.
 
 `NodeModel` plans one container per function (concurrency, CPU quota, memory) with the nanoFaaS performance
 model instead of a linear capacity. It needs instances with real nodes and its methods are not in the registry:

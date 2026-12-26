@@ -128,8 +128,7 @@ def cycle_run(tmp_path, monkeypatch, request):
     rho = np.array([1., 2.]) - r[:, 0]
     return (x, y, None, None, r, rho), 0.0, "optimal", 0.1
 
-  monkeypatch.setattr(madea_runner, "solve_subproblem", solve)
-  monkeypatch.setattr(madea_runner, "compute_social_welfare", welfare)
+  monkeypatch.setattr(linear, "solve_subproblem", solve)
   monkeypatch.setattr(linear, "compute_social_welfare", welfare)
   events = []
   real_define = madea.define_bids
@@ -411,7 +410,7 @@ def test_rerouting_without_served_load_or_welfare_gain_stops(tmp_path, monkeypat
   import run_centralized_model  # the frame's problem loading
   monkeypatch.setattr(run_centralized_model, "init_problem", lambda *a: (data, {}, [0, 1, 2], graph))
   monkeypatch.setattr(run_centralized_model, "get_current_load", lambda *a: data[None]["incoming_load"])
-  monkeypatch.setattr(madea_runner, "solve_subproblem", lambda *a: (
+  monkeypatch.setattr(linear, "solve_subproblem", lambda *a: (
     data, np.zeros((3, 1)), None, None, np.array([[2.], [0.], [0.]]),
     np.ones((3, 1)), np.zeros(3), None,
     {"tot": 0}, {"tot": "optimal"}, {"tot": 0},

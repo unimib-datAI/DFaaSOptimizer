@@ -19,12 +19,14 @@ sys.path[:0] = [str(ROOT / "experiments" / "harmonization"), str(ROOT)]
 import decentralized_auction  # noqa: E402
 import decentralized_gcaa  # noqa: E402
 import decentralized_diffusion  # noqa: E402
+import decentralized_dual  # noqa: E402
 import decentralized_greedy_rr  # noqa: E402
 import decentralized_powerd  # noqa: E402
 import madea2  # noqa: E402
 import run_faasmacro  # noqa: E402
 import run_faasmadea  # noqa: E402
 from capture_baseline import config_for  # noqa: E402
+from hierarchical_auction import madea_cycles_runner, madea_level_cycles_runner  # noqa: E402
 from hierarchical_auction import runner as hierarchical  # noqa: E402
 from hierarchical_auction.iterative_engine import IterativeHierarchicalAuctionEngine  # noqa: E402
 from local_optimizers.linear import Linear  # noqa: E402
@@ -50,6 +52,14 @@ class Announced(Linear):
     return requests, np.floor(spare)
 
 
+class Whole(Announced):
+  """The dual sells all the capacity it sees, also a part of a request: real nodes announce whole ones."""
+
+  def capacity(self, x, y, r):
+    capacity, spare, load = super().capacity(x, y, r)
+    return capacity, np.floor(spare), load
+
+
 # each algorithm with the linear optimizer that starts from LSP_detailed and keeps that local traffic
 ALGORITHMS = {
   "one-shot": (decentralized_auction.run, {"detailed_init": True}),
@@ -61,6 +71,10 @@ ALGORITHMS = {
   "madea2": (madea2.run, {"local_optimizer": Announced(LSP_detailed, madea2.start_replicas_by_value)}),
   "diffusion": (decentralized_diffusion.run, {"local_optimizer": Announced(LSP_detailed)}),
   "power-of-d": (decentralized_powerd.run, {"local_optimizer": Announced(LSP_detailed)}),
+  "dual": (decentralized_dual.run, {"local_optimizer": Whole(LSP_detailed)}),
+  "hierarchical-madea": (madea_level_cycles_runner.run, {"local_optimizer": Announced(LSP_detailed)}),
+  "hierarchical-madea-cycles": (madea_cycles_runner.run, {"local_optimizer": Announced(LSP_detailed)}),
+  "madea2-one-shot": (madea2.run_one_shot, {"local_optimizer": Linear(LSP_detailed, madea2.start_replicas_by_value)}),
 }
 SIMULATOR = os.environ.get("NANOFAAS_SIM")
 needs_simulator = pytest.mark.skipif(
@@ -101,6 +115,8 @@ class LegacyNodes:
       name: max(0.0, replicas[f] * self._size(n, f)[0] - state[name]["kept"] - state[name]["bought"])
       for f, name in enumerate(self.names)
     }
+    if self.algorithm == "dual":
+      spare = {name: float(int(value)) for name, value in spare.items()}
     end = self._enough(n, state)
     return {"state": with_replicas(replicas), "spare": spare, "free_bytes": self._free(n, replicas) * 1e6,
             "end": with_replicas(end), "end_free_bytes": self._free(n, end) * 1e6}
@@ -216,7 +232,8 @@ def test_the_name_of_the_optimizer_ends_the_name_of_the_method(algorithm, tmp_pa
   config = config_for(INSTANCES[0], tmp_path, steps=1)
   folder = run_old_formula(config, algorithm, functions_of(INSTANCES[0]))
   names = {"one-shot": "MADEA-one-shot", "greedy-rr": "Greedy-RR", "gcaa": "FaaS-MAGCAA", "madea": "MADEA",
-           "madea2": "MADEA2", "diffusion": "FaaS-MADiG", "power-of-d": "FaaS-MAPoD"}
+           "madea2": "MADEA2", "diffusion": "FaaS-MADiG", "power-of-d": "FaaS-MAPoD", "dual": "FaaS-MALD",
+           "madea2-one-shot": "MADEA2-one-shot"}
   method = names.get(algorithm, algorithm) + "-old-formula"
   assert list(pd.read_csv(folder / "obj.csv").columns) == [method]
   saved = json.loads((folder / "config.json").read_text())
@@ -225,11 +242,12 @@ def test_the_name_of_the_optimizer_ends_the_name_of_the_method(algorithm, tmp_pa
 
 
 @pytest.mark.parametrize("module, options", [
-  (decentralized_auction, {"rules": {}}), (decentralized_auction, {"detailed_init": True}),
+  (decentralized_auction, {"detailed_init": True}),
   (decentralized_auction, {"selective_memory": True}), (decentralized_auction, {"refine_welfare": True}),
   (hierarchical, {"detailed_init": True}), (hierarchical, {"refine_welfare": True}),
   (run_faasmadea, {"detailed_init": True}), (run_faasmadea, {"selective_memory": True}),
   (run_faasmadea, {"refine_welfare": True}),
+  (madea_cycles_runner, {"detailed_init": True}), (madea_level_cycles_runner, {"detailed_init": True}),
 ], ids=lambda value: next(iter(value)) if isinstance(value, dict) else value.__name__.split(".")[0])
 def test_linear_options_and_a_local_optimizer_are_an_error(module, options, tmp_path):
   config = config_for(INSTANCES[0], tmp_path / "out", steps=1)
@@ -413,6 +431,30 @@ def test_diffusion_goes_on_from_the_last_answers(sellers_answer, tmp_path):
     assert list(pd.read_csv(expected / "obj.csv").columns) == ["FaaS-MADiG"]
 
 
+class DualWitness(GcaaWitness):
+  """Each seller hears its requests from the most useful, and here serves them all."""
+
+  def accept(self, requests, spare, y, first=None):
+    self.check(self.x, y, self.r)
+    assert first == "utility"
+    self.sales += requests["utility"].nunique() > 1
+    return requests, spare
+
+
+def test_the_dual_goes_on_from_the_last_answers(tmp_path):
+  """Like GCAA, after each round it decides again what the nodes keep."""
+  witness, sales, taken_back, opened = DualWitness(LSP, restricted=LSPr), 0, 0, 0
+  for seed in range(6):
+    witness.sales = witness.taken_back = 0
+    folder = Path(decentralized_dual.run(
+      hard_config(random_nodes(seed), seed, tmp_path / f"a{seed}"), 0, True, True, local_optimizer=witness))
+    expected = Path(decentralized_dual.run(hard_config(random_nodes(seed), seed, tmp_path / f"b{seed}"), 0, True, True))
+    assert_same_decisions(folder, expected)
+    assert list(pd.read_csv(expected / "obj.csv").columns) == ["FaaS-MALD"]
+    sales, taken_back, opened = sales + witness.sales, taken_back + witness.taken_back, opened + witness.opened
+  assert sales > 0 and taken_back > 0 and opened > 0
+
+
 class Reluctant(Announced):
   """After one request, the sellers serve no other until somebody asks them for places."""
   asked, sold = False, 0
@@ -499,6 +541,32 @@ def test_the_hierarchy_goes_on_from_the_last_answers(tmp_path, monkeypatch):
   assert opened > 0 and higher >= 2
 
 
+class CyclesWitness(HierarchicalWitness):
+  """Only the higher levels ask the sellers: MADEA sells the free capacity by itself."""
+  higher = 0
+
+  def settle(self, x, y):
+    if self.sold.any():
+      np.testing.assert_array_equal(y, self.y + self.sold)
+      self.higher += 1
+    self.sold[:] = 0
+    return super(HierarchicalWitness, self).settle(x, y)
+
+
+@pytest.mark.parametrize("module", [madea_cycles_runner, madea_level_cycles_runner], ids=["cycles", "level-cycles"])
+def test_madea_and_the_hierarchy_go_on_from_the_last_answers(module, tmp_path):
+  """With one round of MADEA for each cycle something is left for the higher levels."""
+  opened, higher = 0, 0
+  for seed in range(8):
+    def config(name):
+      return {**hard_config(random_nodes(seed), seed, tmp_path / f"{name}{seed}"), "max_iterations": 1}
+    witness = CyclesWitness(LSP)
+    folder = Path(module.run(config("a"), 0, True, True, local_optimizer=witness))
+    assert_same_decisions(folder, Path(module.run(config("b"), 0, True, True)))
+    opened, higher = opened + witness.opened, higher + witness.higher
+  assert opened > 0 and higher > 0
+
+
 class Sellers:
   """Sellers that serve at most ``limits[j, f]`` in all, whatever they announced."""
 
@@ -579,8 +647,8 @@ def test_the_sellers_have_the_last_word(accepted, algorithm, tmp_path, monkeypat
   monkeypatch.setattr(LegacyNodes, "__call__", different)
   config = config_for(INSTANCES[0], tmp_path, steps=1)
   folder = run_old_formula(config, algorithm, functions_of(INSTANCES[0]))
-  # a buyer of Greedy-RR never asks for more than what is announced, one of GCAA for one request
-  assert any(changed) or (algorithm in ("greedy-rr", "gcaa") and accepted == "more")
+  # a buyer of Greedy-RR and of the dual never asks for more than what is announced, one of GCAA for one request
+  assert any(changed) or (algorithm in ("greedy-rr", "gcaa", "dual") and accepted == "more")
   assert pd.read_csv(folder / "LSPc_detailed_fwd_solution.csv").iloc[0].sum() > 0
 
 
@@ -851,7 +919,10 @@ def test_the_buyers_of_madea2_say_what_their_requests_are_worth():
                    (2, {"grow": {"offers": [["f0", 1, 0.9]]}})]
 
 
-def test_madea2_b_does_not_reveal_the_value_of_a_request(tmp_path, monkeypatch):
+@pytest.mark.parametrize("open_run, bid_only, ending", [
+  (madea2.run, madea2.run_b, ""), (madea2.run_one_shot, madea2.run_one_shot_b, "-one-shot"),
+], ids=["madea2", "madea2-one-shot"])
+def test_madea2_b_does_not_reveal_the_value_of_a_request(open_run, bid_only, ending, tmp_path, monkeypatch):
   """Its offers to open places are like those for capacity: here the price, 0, and epsilon."""
   values, grow = [], NodeModel.grow
 
@@ -861,12 +932,12 @@ def test_madea2_b_does_not_reveal_the_value_of_a_request(tmp_path, monkeypatch):
 
   monkeypatch.setattr(NodeModel, "grow", spy)
   smallest = {}
-  for run in (madea2.run, madea2.run_b):
+  for run in (open_run, bid_only):
     values.clear()
     config = config_for(INSTANCES[0], tmp_path / run.__name__, steps=1)
     folder = Path(run(config, 0, True, True, local_optimizer=OldFormula(functions_of(INSTANCES[0]), "madea2")))
     smallest[pd.read_csv(folder / "obj.csv").columns[0]] = min(values)
-  assert smallest["MADEA2-b-old-formula"] < 0.1 < smallest["MADEA2-old-formula"]
+  assert smallest[f"MADEA2-b{ending}-old-formula"] < 0.1 < smallest[f"MADEA2{ending}-old-formula"]
 
 
 def test_a_disagreement_on_the_traffic_stops_the_run():
@@ -940,8 +1011,8 @@ def test_the_rounds_are_the_same_on_random_federations(seed, algorithm, tmp_path
   def config(name):
     config = config_of(nodes, tmp_path / name)
     config["solver_options"]["auction"].update(options)
-    for method in ("gcaa", "diffusion", "powerd"):
-      config["solver_options"][method].update({name: options[name] for name in ("latency_weight", "fairness_weight")})
+    for method in ("gcaa", "diffusion", "powerd", "dual"):
+      config["solver_options"].setdefault(method, {}).update({name: options[name] for name in ("latency_weight", "fairness_weight")})
     return config
 
   assert_same_decisions(run_old_formula(config("b"), algorithm, 3), run_linear(config("a"), algorithm))
@@ -1050,7 +1121,7 @@ def test_the_plan_is_sound(seed, algorithm, tmp_path, monkeypatch):
   method = partial(runner.run, algorithm=ALGORITHMS[algorithm][0])
   out, (step,) = run_nodes(nodes, tmp_path, runner=method)
   # these do not count their messages
-  assert step["rounds"] == len(rounds) or algorithm in ("gcaa", "diffusion", "power-of-d")
+  assert step["rounds"] == len(rounds) or algorithm in ("gcaa", "diffusion", "power-of-d", "dual")
   names = list(nodes["functions"])
   # the report is about the plan in the files
   saved = pd.read_csv(out / "LSPc_solution.csv").iloc[0]

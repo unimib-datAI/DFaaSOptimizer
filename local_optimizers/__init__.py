@@ -1,9 +1,11 @@
 """How each node decides, apart from the algorithm that makes the nodes deal with each other.
 
 An algorithm (``decentralized_auction``, ``decentralized_greedy_rr``, ``decentralized_gcaa``,
-``hierarchical_auction.runner``, ``run_faasmadea``, ``madea2``, ``decentralized_diffusion``,
-``decentralized_powerd``) asks its ``local_optimizer`` six questions and does not know which one it
-has; a local optimizer does not know the algorithm.
+``hierarchical_auction.runner``, ``run_faasmadea``, ``madea2``,
+``hierarchical_auction.madea_cycles_runner`` and ``madea_level_cycles_runner``,
+``decentralized_diffusion``, ``decentralized_powerd``, ``decentralized_dual``) asks its
+``local_optimizer`` six questions and does not know which one it has; a local optimizer does not
+know the algorithm.
 ``linear.Linear``: replicas with a fixed capacity, the local problems of the project (the default).
 ``node_model.optimizer.NodeModel``: one container per function, with the nanoFaaS simulator.
 

@@ -70,11 +70,13 @@ def run(
     disable_plotting: bool = False,
     *, refine_welfare: bool = False, rules: dict | None = None,
     detailed_init: bool = False, selective_memory: bool = False,
-    local_optimizer: LocalOptimizer | None = None,
+    local_optimizer: LocalOptimizer | None = None, name: str = "MADEA-one-shot",
   ):
-  # how each node decides (local_optimizers): by default the linear problems, with these options
-  if local_optimizer is not None and (refine_welfare or rules is not None or detailed_init or selective_memory):
-    raise ValueError("local_optimizer excludes refine_welfare, rules, detailed_init and selective_memory")
+  """``local_optimizer``: how each node decides (local_optimizers), by default the linear problems,
+  with these options. ``name`` starts the name of its results; of the ``rules`` it replaces the last
+  one, with its ``grow``."""
+  if local_optimizer is not None and (refine_welfare or detailed_init or selective_memory):
+    raise ValueError("local_optimizer excludes refine_welfare, detailed_init and selective_memory")
   # local rules (define_bids, evaluate_bids, start_additional_replicas): MADEA's by default
   if config.get('communication_metrics', False) and (refine_welfare or rules is not None):
     raise ValueError('communication metrics unsupported for refinement or custom rules')
@@ -86,7 +88,7 @@ def run(
     if "opt_solution_folder" in config:
       raise ValueError("this local optimizer does not support opt_solution_folder")
     variant = "selective" if selective_memory else "detailed" if detailed_init else local_optimizer.name
-    method = f"MADEA-one-shot-{variant}"
+    method = f"{name}-{variant}"
     config = {**config, "algorithm": method,
               "local_reference": "LSP_detailed" if detailed_init else local_optimizer.name}
   if selective_memory:
