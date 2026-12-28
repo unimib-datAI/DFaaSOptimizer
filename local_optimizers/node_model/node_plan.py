@@ -1,4 +1,4 @@
-"""Questions to one node: ``nanofaas-sim node-plan``, one process per question.
+"""Questions to one node: ``nanotwin plan``, one process per question.
 
 The command remembers nothing, so the state of the node goes with every question. It
 answers about one node only: no part of an algorithm decides looking at all of them.
@@ -28,11 +28,11 @@ def node_plan(command: str, nodes: dict) -> Call:
       document["state"] = state
     try:
       answer = subprocess.run(
-        [command, "node-plan", "/dev/stdin"], input=json.dumps(document), capture_output=True, text=True,
+        [command, "plan", "/dev/stdin"], input=json.dumps(document), capture_output=True, text=True,
       )
     except OSError as error:
       raise RuntimeError(
-        f"cannot run the simulator '{command}' ({error}): build nanofaas-sim and give its path in "
+        f"cannot run the simulator '{command}' ({error}): build nanotwin and give its path in "
         "solver_options.node_model.command"
       ) from error
     where = f"node {n}, step {next(iter(step))}"

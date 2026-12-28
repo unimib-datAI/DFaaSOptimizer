@@ -142,9 +142,9 @@ ALGORITHMS = {
   "hierarchical-frank-wolfe-pg": (
     hierarchical_frankwolfe.run_hierarchical_pg, {"local_optimizer": SellsInOrder(LSP_detailed)}),
 }
-SIMULATOR = os.environ.get("NANOFAAS_SIM")
+SIMULATOR = os.environ.get("NANOTWIN")
 needs_simulator = pytest.mark.skipif(
-  not SIMULATOR, reason="NANOFAAS_SIM: path of nanofaas-sim, from nanofaas-simulator-rust")
+  not SIMULATOR, reason="NANOTWIN: path of the program nanotwin")
 every_algorithm = pytest.mark.parametrize("algorithm", ALGORITHMS)
 
 
@@ -1746,9 +1746,9 @@ def test_simulator_errors_name_the_problem(tmp_path):
   with pytest.raises(RuntimeError, match="solver_options.node_model.command"):
     run_nodes(example_nodes(), tmp_path, command=str(tmp_path / "missing"))
   refuses = tmp_path / "refuses"
-  refuses.write_text("#!/bin/sh\necho 'nanofaas-sim: not today' >&2\nexit 2\n")
+  refuses.write_text("#!/bin/sh\necho 'nanotwin: not today' >&2\nexit 2\n")
   refuses.chmod(0o755)
-  with pytest.raises(RuntimeError, match="node 0, step plan: nanofaas-sim: not today"):
+  with pytest.raises(RuntimeError, match="node 0, step plan: nanotwin: not today"):
     run_nodes(example_nodes(), tmp_path, command=str(refuses))
   refuses.write_text("#!/bin/sh\nexit 3\n")
   with pytest.raises(RuntimeError, match="node 0, step plan: exit status 3"):

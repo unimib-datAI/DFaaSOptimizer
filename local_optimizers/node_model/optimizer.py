@@ -13,7 +13,7 @@ from utils import step_time
 from utils.centralized import validate_centralized_solution
 from utils.faasmacro import compute_centralized_objective, local_objective
 
-# (node, {function: load, alpha, elsewhere, gamma}, step, state) -> answer of `node-plan`
+# (node, {function: load, alpha, elsewhere, gamma}, step, state) -> answer of `nanotwin plan`
 Call = Callable[[int, dict, dict, "dict | None"], dict]
 
 
@@ -78,7 +78,7 @@ class NodeModel:
   # -- the questions of the algorithm
 
   def plan(self, ctx, data):
-    # The common checks compare the CPU with the quota. `node-plan` checks the memory: the one of a
+    # The common checks compare the CPU with the quota. `nanotwin plan` checks the memory: the one of a
     # container is not proportional to its concurrency.
     F = range(1, len(self.names) + 1)
     self.data = {None: {
