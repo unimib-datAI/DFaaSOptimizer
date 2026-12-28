@@ -1,7 +1,7 @@
 """Value of the plans with and without neighbours, and of the plans of the same algorithm with
 its linear local optimizer, all measured by the simulator of the node.
 
-  python -m local_optimizers.node_model.benefit --command /path/to/nanofaas-sim \\
+  python -m local_optimizers.node_model.benefit --command /path/to/nanotwin \\
     [--algorithm one-shot] [--cases 20] [--jobs 5]
 
 ``seconds`` is the time of the auction if the nodes worked in parallel: measure it with ``--jobs 1``.
@@ -156,7 +156,7 @@ def case(seed: int, count: int, load: str, command: str, algorithm: str) -> dict
 
 if __name__ == "__main__":
   parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-  parser.add_argument("--command", default="nanofaas-sim")
+  parser.add_argument("--command", default="nanotwin")
   parser.add_argument("--algorithm", choices=LINEAR, default="one-shot")
   parser.add_argument("--cases", type=int, default=20)
   parser.add_argument("--jobs", type=int, default=5)

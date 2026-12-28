@@ -38,8 +38,9 @@ What changes is the answer of each node:
 | "Start more replicas" | More replicas | More requests in parallel, only if they let it serve more |
 | Traffic nobody bought | Goes to the cloud | Stays local if it is worth it, otherwise goes to the cloud |
 
-The model is `node-predict` of [nanofaas-simulator-rust](https://github.com/miciav/nanofaas-simulator-rust);
-its command `nanofaas-sim node-plan` answers for one node at a time. No part looks at all the nodes together.
+The model is `M5-physics-informed` of [nanotwin](https://github.com/miciav/nanotwin); its command `nanotwin plan`
+answers for one node at a time, and checks the final plan by simulating the node with `M4-multicore`. No part looks
+at all the nodes together.
 Rules of a node:
 
 - quotas are multiples of 0.2 CPU; quotas and memory take at most 80% of the node;
@@ -50,11 +51,11 @@ Rules of a node:
 ## Run the example
 
 ```sh
-# in nanofaas-simulator-rust
+# in nanotwin
 cargo build --release --locked
 
-# here; solver_options.node_model.command in the configuration is the path of nanofaas-sim (default: from PATH)
-PATH="$PATH:/path/to/nanofaas-simulator-rust/target/release" \
+# here; solver_options.node_model.command in the configuration is the path of nanotwin (default: from PATH)
+PATH="$PATH:/path/to/nanotwin/target/release" \
   uv run python -m local_optimizers.node_model.runner \
     -c local_optimizers/node_model/example/config.json    # --algorithm for the others: --help lists them
 ```
@@ -164,7 +165,7 @@ The other algorithms, on the same cases:
 - MADEA is the best of these in `value`, by up to 0.01 over the one-shot auction: a better offer can take the place of
   a worse one. `value_per_request` rises by less than 0.004.
 - MADEA2 has the values of MADEA (the means differ by at most 0.002). Its buyers say what their requests are worth
-  and `node-plan` gives the free memory to the best ones for each byte, but the places that a seller opens while it
+  and `nanotwin plan` gives the free memory to the best ones for each byte, but the places that a seller opens while it
   answers to its bids follow the order of the bids, not that rule. Here every request is worth the same; also in 20
   cases with functions worth from 0.2 to 2 the means of MADEA and MADEA2 are equal, and so are those of the two
   one-shot auctions: that rule opens less than one place per case, and without it `value` is the same (0.766). `MADEA2-one-shot-node-model` and its variant b have the values of `MADEA-one-shot-node-model`
@@ -271,4 +272,4 @@ runner.run(config, 0, algorithm=decentralized_greedy_rr.run)  # any algorithm wi
 ```
 
 `tests/test_local_optimizers.py` checks that with nodes that answer with the linear formula each algorithm takes
-the decisions it takes with `Linear`. The tests with the real nodes need `NANOFAAS_SIM=/path/to/nanofaas-sim`.
+the decisions it takes with `Linear`. The tests with the real nodes need `NANOTWIN=/path/to/nanotwin`.

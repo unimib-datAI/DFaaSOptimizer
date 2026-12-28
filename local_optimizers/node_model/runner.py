@@ -86,7 +86,7 @@ def run(
   """Same arguments and files as the other methods, and ``node_model.json``. The nodes answer
   one after the other: ``parallelism`` is not used."""
   nodes = load_nodes(config["limits"].get("path", ""))
-  command = config.get("solver_options", {}).get("node_model", {}).get("command", "nanofaas-sim")
+  command = config.get("solver_options", {}).get("node_model", {}).get("command", "nanotwin")
   call = node_plan(command, nodes)
   local_optimizer = NodeModel(list(nodes["functions"]), call)
   folder = algorithm(config, parallelism, log_on_file, disable_plotting, local_optimizer=local_optimizer)
